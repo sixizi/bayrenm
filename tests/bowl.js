@@ -19,8 +19,14 @@ const views = {
   'aisle-down': { from: on(2, 21, 38, 0.1, 1.68), to: on(2, 8, 38, 0, 0), fov: 65 },
   vomitory: { from: on(1, v.r0 - 3, v.b, 1.6, 2.0), to: on(1, v.r0 + 3, v.b, 0, 0.4), fov: 65 },
   'vom-side': { from: on(2, u.r0 + 9, u.b, 3.4, 1.9), to: on(2, u.r0 + 2, u.b, 0, 0), fov: 65 },
+  passage: { from: on(1, v.r0, v.b, 0.2, 1.68, 0.5), to: on(1, v.r0, v.b, 0, 1.3, 8), fov: 65 },
+  'passage-out': { from: on(1, v.r0, v.b, 0.3, 1.68, 5.2), to: on(1, v.r0, v.b, 0, 1.2, -6), fov: 70 },
+  deck: { from: on(0, 14, 1, -1.5), to: [0, 2.5, -44], fov: 65 },
+  far: { from: on(1, v.r0, v.b, 0.3, 1.68, 1), to: on(0, 12, 26), fov: 14 },
+  wave: { from: on(2, 20, 29.5, 0, 2.4), to: on(1, 8, 45), fov: 30 },
   portal: { from: on(0, 23, portals('concourse')[3].aisle, 1.2, 1.7), to: on(0, 27, portals('concourse')[3].aisle, 0, 1.6), fov: 70 },
   tunnel: { from: [5.5, 1.68, -26], to: [0, 2.6, -46], fov: 60 },
+  'portal-main': { from: on(0, 19, 0, 1.5, 1.68), to: on(0, 27, 0, 0, 1.5), fov: 70 },
   gate: { from: [46, 1.68, 26], to: [56.5, 1.2, 37.8], fov: 60 },
   fascia: { from: on(0, 16, 24.5), to: on(1, 0, 22, 0, 0.2), fov: 60 },
   balustrade: { from: on(1, 1, 24.3, 0, 1.6, 0.5), to: on(1, 0, 26, 0, 0.6, 0), fov: 65 },
@@ -34,5 +40,6 @@ const lawn = new THREE.Mesh(new THREE.PlaneGeometry(PITCH.length + 16, PITCH.wid
 const time = (name, f) => { const t = performance.now(), r = f(); console.log(`${name} ${(performance.now() - t).toFixed(0)} ms`); return r; };
 st.add(time('bowl', () => buildBowl(st.ctx)));
 if (+q.get('crowd') > 0) { const { buildCrowd } = await import('../js/crowd.js'); st.add(time('crowd', () => buildCrowd(st.ctx))); }
-if (q.get('list')) requestAnimationFrame(() => { const out = {}; st.scene.traverse(o => { if (!o.isMesh || !o.visible) return; const g = o.geometry, n = (g.index ? g.index.count : g.attributes.position.count) / 3 * (g.isInstancedBufferGeometry ? g.instanceCount : 1), k = o.material.name + '/' + o.material.customProgramCacheKey().slice(0, 12); (out[k] ||= [0, 0]); out[k][0]++; out[k][1] += Math.round(n); }); console.log(JSON.stringify(out)); });
-st.run();
+let frames = 0; const count = () => { if (++frames < 4) return requestAnimationFrame(count); const out = {}, i = st.renderer.info.render; console.log(`DRAWN calls ${i.calls} triangles ${i.triangles}`); if (!q.get('list')) return;
+  st.scene.traverse(o => { if (!o.isMesh || !o.visible) return; const g = o.geometry, n = (g.index ? g.index.count : g.attributes.position.count) / 3 * (g.isInstancedBufferGeometry ? g.instanceCount : 1), k = o.material.name + '/' + o.material.customProgramCacheKey().slice(0, 12); (out[k] ||= [0, 0])[0]++; out[k][1] += Math.round(n); }); console.log(JSON.stringify(out)); };
+requestAnimationFrame(count); st.run();

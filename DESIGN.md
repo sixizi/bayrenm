@@ -37,6 +37,11 @@ Every scene part exports one builder:
   `colliders.block(x0,x1,y0,y1,z0,z1)`. Tiers and ring floors are analytic in `js/walk.js`; parts add only their own things.
   Every place a visitor can enter must be possible to leave.
 
+## Speed, as measured on an Intel UHD (`tests/e2e.mjs fps`, `profile`)
+- Solid things are drawn part by part from near to far (`world.nearFirst`): sorting by material costs 7 of 35 ms in a box.
+- Lamps that are off by day are removed, not set to 0. That changes every shader, so `post.compile()` builds them behind a curtain first.
+- Tried without gain: less anisotropy, simpler shadow filter, branches in the shader that skip dark lights.
+
 ## Files and owners
 | Owner | Files |
 |---|---|
@@ -49,6 +54,10 @@ Every scene part exports one builder:
 
 Write only your own files. Each part has a page `tests/<part>.html` + `.js` showing it alone, with query parameters for the view
 (`?view=name`), used for screenshots. A part is done when its screenshots were looked at, not when the code runs.
+
+Tests and screenshots run on the NVIDIA card: `tests/shot.sh` and `tests/e2e.mjs` start the Windows Chrome, which Windows binds to that card by its
+path. Do not add `--disable-gpu` or `--use-angle=swiftshader`, and do not use a Chromium of another path without binding it. Check that
+`UNMASKED_RENDERER_WEBGL` names NVIDIA before trusting a frame rate.
 
 ## Who closes what
 The inner edge of every ring level is one wall with one owner, who builds both the mesh and its colliders:
@@ -67,5 +76,7 @@ Eye 1.68 m, walk 1.5 m/s, run 4.5 m/s, step up 0.6 m, radius 0.3 m. WASD + mouse
 touch: left stick, right drag. E uses lifts and doors, M opens the plan, T starts the guided tour (`plan.STOPS`), H hides the HUD.
 
 ## Publishing
-Static files only: `index.html css/ js/ vendor/`. Target: host `sg`, own folder, own nginx snippet with the policy above.
+Static files only: `index.html css/ js/ vendor/`. Target: host `sg`, own folder `/var/www/cloudridge`, own nginx snippet with the policy above
+(`deploy/cloudridge.conf`), served at `/cloudridge/`. `deploy/publish.sh` uploads, checks and swaps; the version before stays as `cloudridge.prev`.
+Before publishing: all `tests/*-test.mjs` and `tests/e2e.mjs`; afterwards `SITE=<address> node tests/e2e.mjs flow`.
 Nothing is uploaded without the user's explicit word at that time.

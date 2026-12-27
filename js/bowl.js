@@ -1,9 +1,9 @@
-// The seating bowl: three concrete tiers, 68,000 folding seats, aisles, rails, balustrades, vomitories, signs.
+// The seating bowl: three concrete tiers, 67,400 folding seats, aisles, rails, balustrades, vomitories, signs.
 //
 // How it stays cheap:
 //  - concrete, walls, fascias, rails: static, lofted along the ring, one mesh per material;
 //  - seats: a list of all seats. Within NEAR they are full models, within MID light models (both instanced and refilled
-//    from the list when the visitor has moved), beyond that three quads per row and block with the colour of every seat
+//    from the list when the visitor has moved), beyond that four quads per row and block with the colour of every seat
 //    in a texture. The shaders of the far version leave out what the near ones draw, seat by seat;
 //  - aisle steps, handrails, row signs: instanced near the visitor, a painted ramp far away.
 import * as THREE from '../vendor/three/three.module.js';
@@ -12,7 +12,9 @@ import { rng, canvasTexture } from './util.js';
 import { VOM, VOMITORIES, TUNNEL, GATES, vomitoryAt, portals, besideAisle as at } from './gangways.js';
 
 const { TIERS, TREAD, FRONT, SEAT_WIDTH, AISLE, COLORS, BLOCKS, blockCount, aisleT, ring, ringLength } = plan;
-export const NEAR = 5.6, MID = 26, STEP_RANGE = 46, RAIL_RANGE = 60, SIGN_RANGE = 16;
+const NEAR = [4.7, 3.4], MID = [26, 14], STEP_RANGE = 34, RAIL_RANGE = 36, SIGN_RANGE = 16;
+/** How far the detailed models reach, by quality. */
+export const REACH = { low: 0.7, medium: 1, high: 1.4 };
 const SEAT_D = TREAD * 0.62;                                          // seat line behind the edge of the tread
 const T0 = TIERS[0], T1 = TIERS[1], T2 = TIERS[2], SX = FRONT.hx - FRONT.r, SZ = FRONT.hz - FRONT.r;
 
@@ -64,7 +66,7 @@ export function seatField() {
     const c = seatColor(tier[k], row[k], ts[k], r(), r()), f = 0.9 + 0.2 * r(); for (let j = 0; j < 3; j++) col[k * 3 + j] = c[j] * f;
     if (left-- <= 0) { group = r(); left = 1 + Math.floor(r() * 4); }                              // people come in small groups
     raw[k] = 0.72 * group + 0.06 * r() + 0.22 * (row[k] / 28 + 0.3 * tier[k]);
-    const x = pos[k * 4], z = pos[k * 4 + 2], homeEnd = tier[k] === 0 && x > FRONT.hx - 4 && Math.abs(z) < 34; stands[k] = r() < (homeEnd ? 0.93 : 0.025) ? 1 : 0;
+    const x = pos[k * 4], z = pos[k * 4 + 2], homeEnd = tier[k] === 0 && x > FRONT.hx - 4 && Math.abs(z) < 34; stands[k] = r() < (homeEnd ? 0.93 : 0.025) && !(tier[k] === 1 && row[k] > T1.rows.length - 3) ? 1 : 0;   // nobody stands in front of the boxes
   }
   const order = Uint32Array.from(raw.keys()).sort((a, b) => raw[a] - raw[b]); order.forEach((k, i) => { rank[k] = (i + 0.5) / n; });
   return FIELD = { n, pos: new Float32Array(pos), col, tier: Uint8Array.from(tier), row: Uint8Array.from(row), t: Float32Array.from(ts), rank, stands, runs };
@@ -89,6 +91,7 @@ function trace(d, a, b, corner = 3.2, straight = 12) {
   const L = ringLength(d), q = Math.PI * (FRONT.r + d) / 2, out = [], stops = [a]; let s = 0;
   for (let turn = 0; turn < 2; turn++) for (const [len, c] of [[SX, 0], [q, 1], [2 * SZ, 0], [q, 1], [2 * SX, 0], [q, 1], [2 * SZ, 0], [q, 1], [SX, 0]]) { const n = Math.max(1, Math.ceil(c ? 90 / corner : len / straight)); for (let k = 0; k < n; k++) stops.push(s + len * k / n); s += len; }
   for (const v of [...stops.filter(v => v > a + 0.02 && v < b - 0.02), b]) { if (!out.length) out.push({ ...ring(d, a / L), s: a }); out.push({ ...ring(d, v / L), s: v }); }
+  if (b - a > L - 0.01) for (const p of out) p.s *= Math.round(L / 20) * 20 / L;                      // a full ring: textures of 4 and 5 m close without a seam
   return out;
 }
 /** Sweep a profile [[d, y], ...] along points of the ring. Going up shows a face towards the pitch, going outwards a face upwards. */
@@ -103,8 +106,10 @@ function loft(S, pts, profile, { color = WHITE, shade, smooth = false, vo = 0 } 
     run += nor[k][2];
   }
 }
+/** Paint without grain: all vertices from `from` on take the same point of the texture. */
+function flatUV(S, from = 0) { S.t.fill(0.3, from * 2, S.n * 2); }
 /** Closed round profile, for tubes along the ring. */
-const tube = (d, y, r, n = 8) => Array.from({ length: n + 1 }, (_, k) => { const a = -k / n * 2 * Math.PI; return [d + r * Math.cos(a), y + r * Math.sin(a)]; });
+const tube = (d, y, r, n = 6) => Array.from({ length: n + 1 }, (_, k) => { const a = -k / n * 2 * Math.PI; return [d + r * Math.cos(a), y + r * Math.sin(a)]; });
 
 /** Local frame at an aisle line: l along the row, d outwards, y up. */
 function frame(tier, b, l0 = 0) { const p = at(tier, b, l0, 0); return { p, put: (l, d, y) => [p.x + p.nx * d - p.nz * l, y, p.z + p.nz * d + p.nx * l] }; }
@@ -197,10 +202,10 @@ function seatModel(fine) {
   const round = (x, half, R) => { const q = Math.max(0, Math.abs(x) - half + R); return R - Math.sqrt(Math.max(0, R * R - q * q)); };                  // how far a rounded corner falls back at x
   const back = (u, v) => { const x = 0.219 * u, y = 0.40 + v * (0.465 - round(x, 0.219, 0.075)) + (1 - v) * round(x, 0.219, 0.04), h = (y - 0.40) / 0.465; return [x * (1 - 0.05 * h * h), y, -0.15 - 0.105 * h + 0.014 * Math.sin(Math.PI * h) + 0.034 * u * u - 0.018 * Math.max(0, (h - 0.85) / 0.15) ** 2]; };
   const pan = (u, v) => { const x = 0.212 * u, z = 0.012 + v * (0.375 - round(x, 0.212, 0.06)); return [x, HINGE[0] + 0.02 + 0.012 * u * u - 0.014 * Math.sin(Math.PI * v) * (1 - u * u) - 0.04 * Math.max(0, (v - 0.72) / 0.28) ** 2, HINGE[1] + z]; };
-  const wide = fine ? [-1, -0.965, -0.86, -0.68, -0.3, 0.3, 0.68, 0.86, 0.965, 1] : [-1, -0.76, 0.76, 1];
-  sheet(M, back, wide, fine ? [0, 0.2, 0.5, 0.8, 0.93, 1] : [0, 1], 0.016, SHELL, (u, v, s) => grey((s ? 0.8 : 1) * (0.5 + 0.5 * Math.min(1, v * 1.6))), fine ? 'btlr' : 'tlr');
+  const wide = fine ? [-1, -0.96, -0.83, -0.55, 0, 0.55, 0.83, 0.96, 1] : [-1, -0.76, 0.76, 1];
+  sheet(M, back, wide, fine ? [0, 0.35, 0.78, 0.94, 1] : [0, 1], 0.016, SHELL, (u, v, s) => grey((s ? 0.8 : 1) * (0.5 + 0.5 * Math.min(1, v * 1.6))), fine ? 'btlr' : 'tlr');
   // the pan runs back to front with x mirrored, so that its upper side is the front of the sheet
-  sheet(M, (u, v) => pan(-u, v), wide, fine ? [0, 0.35, 0.72, 0.88, 1] : [0, 1], 0.03, PAN, (u, v, s) => grey((s ? 0.93 : 0.8) * (0.62 + 0.38 * Math.min(1, v * 1.8))), fine ? 'btlr' : 't');
+  sheet(M, (u, v) => pan(-u, v), wide, fine ? [0, 0.4, 0.8, 1] : [0, 1], 0.03, PAN, (u, v, s) => grey((s ? 0.93 : 0.8) * (0.62 + 0.38 * Math.min(1, v * 1.8))), fine ? 'btlr' : 't');
   // cast standards on both sides, half of each: foot, leg, hinge and armrest in one piece
   const side = fine ? [[-0.265, 0], [-0.105, 0], [-0.105, 0.014], [-0.165, 0.03], [-0.118, 0.38], [-0.075, 0.43], [-0.095, 0.57], [0.07, 0.6], [0.105, 0.618], [0.07, 0.645], [-0.2, 0.645], [-0.215, 0.6], [-0.165, 0.45], [-0.205, 0.03], [-0.265, 0.014]] : [[-0.22, 0], [-0.15, 0], [-0.1, 0.43], [-0.2, 0.43]];
   const tris = THREE.ShapeUtils.triangulateShape(side.map(q => new THREE.Vector2(...q)), []);
@@ -220,10 +225,10 @@ const SEAT_VERT = { vp: 'attribute vec4 iA, iB; attribute vec2 aK; uniform float
 export function buildBowl(ctx) {
   const { M, colliders, state } = ctx, group = new THREE.Group(); group.name = 'bowl';
   const concrete = new Soup(20000), wall = new Soup(6000), bronze = new Soup(3000), steel = new Soup(12000), dark = new Soup(2000), glass = new Soup(1000), amber = new Soup(1200), lamp = new Soup(300), signs = new Soup(1200);
-  const uP = { value: new THREE.Vector3(1e6, 0, 0) }, uCrowd = { value: 0 };
+  const uP = { value: new THREE.Vector3(1e6, 0, 0) }, uCrowd = { value: 0 }, uMid = { value: 0 }, reach = REACH[ctx.quality] || 1;
 
   // ---- treads and risers
-  TIERS.forEach((T, ti) => { const B = blockCount(ti), sub = ti === 0 ? 5 : 3;
+  TIERS.forEach((T, ti) => { const B = blockCount(ti), sub = ti === 0 ? 4 : 3;
     T.rows.forEach((r, i) => { const light = daylight(ti, i), below = i ? T.rows[i - 1].y : r.y - 0.5;
       for (let b = 0; b < B; b++) { const n = inCorner(ti, b) ? sub : 1, tone = (0.9 + 0.16 * hash(ti, i, b)) * light, uo = 2.7 * hash(i, b), vo = 2.7 * hash(b, i);
         const line = (d, l0, l1) => { const L = ringLength(d), a0 = aisleT(ti, b, d) * L, a1 = aisleT(ti, b + 1, d) * L, out = []; for (let k = 0; k <= n; k++) { const s = a0 + l0 + (a1 - a0 - l0 - l1) * k / n, p = ring(d, s / L); p.s = s; out.push(p); } return out; };
@@ -232,17 +237,18 @@ export function buildBowl(ctx) {
         if (i) { prev = null; for (let k = 0; k <= n; k++) { const f = R[k], v0 = concrete.vert(f.x, below, f.z, -f.nx, 0, -f.nz, f.s + uo, vo - r.y + below, WHITE, tone * 0.55), v1 = concrete.vert(f.x, r.y, f.z, -f.nx, 0, -f.nz, f.s + uo, vo, WHITE, tone * 0.95); if (prev) concrete.quad(prev[0], v0, v1, prev[1]); prev = [v0, v1]; } }
       } }); });
 
-  // ---- undersides: a level soffit over the rows below, then a raking slab hidden above the rooms
-  TIERS.forEach((T, ti) => { const L = ringLength(0), pts = trace(0, 0, L), back = T.d1, y1 = T.y1 - 0.75;
-    if (ti === 0) loft(wall, pts, [[back, y1], [TUNNEL.rows * TREAD, 3.55]], { color: [0.5, 0.5, 0.5, 0] });
-    else loft(wall, pts, [[back, y1], [TIERS[ti - 1].d1 + 0.3, T.y0 - 0.5], [T.d0 - 0.16, T.y0 - 0.5]], { color: [0.62, 0.62, 0.62, 0], shade: [1, 0.8, 1.1] }); });
-
   // ---- a wall along the ring with openings: solid pieces, lintels over the openings
   const bands = (d, openings, full, fn) => { const L = ringLength(d), list = openings.map(o => [o.t * L - o.half, o.t * L + o.half]).sort((p, q) => p[0] - q[0]); if (!list.length) return fn(trace(full, 0, L));
     list.forEach((o, k) => { const next = list[(k + 1) % list.length], a = o[1], b = next[0] + (k + 1 === list.length ? L : 0); if (b - a > 0.05) fn(trace(d, a, b)); }); };
   const collide = (pts, off, y0, y1) => { for (let k = 1; k < pts.length; k++) { const p = pts[k - 1], q = pts[k]; colliders.wall(p.x + p.nx * off, p.z + p.nz * off, q.x + q.nx * off, q.z + q.nz * off, y0, y1); } };
-  const posts = (S, pts, off, gap, y0, y1, r = 0.02) => { const len = pts.at(-1).s - pts[0].s, n = Math.max(1, Math.round(len / gap)); for (let k = 0; k <= n; k++) { const s = pts[0].s + 0.04 + (len - 0.08) * k / n; let j = 1; while (j < pts.length - 1 && pts[j].s < s) j++; const a = pts[j - 1], b = pts[j], f = (s - a.s) / (b.s - a.s || 1);
-    const p = { x: a.x + (b.x - a.x) * f, z: a.z + (b.z - a.z) * f, nx: a.nx + (b.nx - a.nx) * f, nz: a.nz + (b.nz - a.nz) * f }, F = { p, put: (l, d, y) => [p.x + p.nx * d - p.nz * l, y, p.z + p.nz * d + p.nx * l] }; slab(S, F, -r, r, off - r, off + r, y0, y1, {}, 'tb'); } };
+  const posts = (S, pts, off, gap, y0, y1, r = 0.02, skip = 'tb') => { const len = pts.at(-1).s - pts[0].s, n = Math.max(1, Math.round(len / gap)); for (let k = 0; k <= n; k++) { const s = pts[0].s + 0.04 + (len - 0.08) * k / n; let j = 1; while (j < pts.length - 1 && pts[j].s < s) j++; const a = pts[j - 1], b = pts[j], f = (s - a.s) / (b.s - a.s || 1);
+    const p = { x: a.x + (b.x - a.x) * f, z: a.z + (b.z - a.z) * f, nx: a.nx + (b.nx - a.nx) * f, nz: a.nz + (b.nz - a.nz) * f }, F = { p, put: (l, d, y) => [p.x + p.nx * d - p.nz * l, y, p.z + p.nz * d + p.nx * l] }; slab(S, F, -r, r, off - r, off + r, y0, y1, {}, skip); } };
+
+  // ---- undersides: a level soffit over the rows below, then a raking slab hidden above the rooms, open where vomitories pass
+  TIERS.forEach((T, ti) => { const back = T.d1, y1 = T.y1 - 0.75, pts = trace(0, 0, ringLength(0)), dim = { color: [0.62, 0.62, 0.62, 0] };
+    if (ti === 0) return loft(wall, pts, [[back, y1], [TUNNEL.rows * TREAD, 3.55]], dim);
+    const d = TIERS[ti - 1].d1 + 0.3; loft(wall, pts, [[d, T.y0 - 0.5], [T.d0 - 0.16, T.y0 - 0.5]], { ...dim, shade: [0.8, 1.1] });
+    bands(d, VOMITORIES.filter(v => v.tier === ti).map(v => ({ t: aisleT(ti, v.b, d), half: VOM.half + VOM.wall })), d, q => loft(wall, q, [[back - d, y1], [0, T.y0 - 0.5]], dim)); });
 
   // ---- front of the lower tier: concrete upstand, two rails, four gates to the pitch, the mouth of the tunnel
   const y0 = T0.y0, top = y0 + 0.5;
@@ -273,7 +279,7 @@ export function buildBowl(ctx) {
     loft(bronze, pts, [[-0.14, y - 0.49], [-0.14, y - 0.66], [-0.2, y - 0.66], [-0.31, up - 0.05], [-0.27, up], [0, up], [0, y]], { shade: [0.6, 0.6, 0.7, 1, 1, 1, 0.7] });
     loft(amber, pts, [[-0.246, y - 0.4], [-0.252, y - 0.36]]);
     const n = Math.round(L / 1.6), gap = 0.008; for (let k = 0; k < n; k++) { const a = L * k / n + gap, b = L * (k + 1) / n - gap, P = [a, b].map(s => ({ ...ring(T.d0, s / L), s })); loft(glass, P, [[-0.1, up - 0.02], [-0.1, y + 0.83]]); }
-    posts(dark, pts, -0.1, L / n, up - 0.005, up + 0.09, 0.028); loft(steel, pts, tube(-0.1, y + 0.855, 0.03), { smooth: true }); collide(pts, -0.1, y - 0.6, y + 0.95);
+    posts(dark, pts, -0.1, L / n, up - 0.005, up + 0.09, 0.028, 'tblr'); loft(steel, pts, tube(-0.1, y + 0.855, 0.03), { smooth: true }); collide(pts, -0.1, y - 0.6, y + 0.95);
     for (let b = 0, ti = T === T1 ? 1 : 2; b < blockCount(ti); b++) { const F = frame(ti, b); slab(steel, F, -0.8, 0.8, T.d0 - 0.12, T.d0 - 0.08, y + 1.08, y + 1.12); for (const l of [-0.8, 0.76]) slab(steel, F, l, l + 0.04, T.d0 - 0.12, T.d0 - 0.08, y + 0.86, y + 1.09, {}, 'tb'); } }
 
   // ---- back walls with the openings of gangways.js; on the straights of the box level the wall belongs to the boxes
@@ -281,14 +287,14 @@ export function buildBowl(ctx) {
   const backWall = (level, y, yT, wallTop) => { const open = portals(level), ti = open[0].tier, T = TIERS[ti], d = T.d1, th = 0.3, doors = open.map(o => o.aisle), side = (SX + SZ + Math.PI * (FRONT.r + d) / 2) / ringLength(d);
     const boxes = level === 'boxes' ? [[0, SX], [side, SZ], [0.5, SX], [1 - side, SZ]].map(([t, half]) => ({ t, half })) : [];
     const L = daylight(ti, T.rows.length - 1), front = [0.75 * L + 0.1, L, L];
-    bands(d, [...open.map(o => ({ t: o.t, half: portal })), ...boxes], d, pts => { loft(wall, pts, [[0, y], [0, y + 1.2], [0, yT]], { shade: front }); loft(wall, pts, [[th, yT], [th, y]]); if (wallTop) { loft(wall, pts, [[0, yT], [th, yT]]); loft(steel, pts, tube(0.15, yT + 0.12, 0.025), { smooth: true }); posts(steel, pts, 0.15, 2.4, yT, yT + 0.11); } collide(pts, 0.05, y - 0.2, yT); collide(pts, th - 0.05, y - 0.2, yT); });
+    bands(d, [...open.map(o => ({ t: o.t, half: portal })), ...boxes], d, pts => { loft(wall, pts, [[0, y], [0, Math.min(y + 1.2, yT - 0.05)], [0, yT]], { shade: front }); loft(wall, pts, [[th, yT], [th, y]]); if (wallTop) { loft(wall, pts, [[0, yT], [th, yT]]); loft(steel, pts, tube(0.15, yT + 0.12, 0.025), { smooth: true }); posts(steel, pts, 0.15, 2.4, yT, yT + 0.11); } collide(pts, 0.05, y - 0.2, yT); collide(pts, th - 0.05, y - 0.2, yT); });
     for (const b of doors) { const F = frame(ti, b), o = { color: [1, 0.94, 0.84, wallTop ? 0 : 0.5] };
       face(wall, F, [[-portal, d + th, y], [-portal, d, y], [-portal, d, wallTop ? yT : y + high], [-portal, d + th, wallTop ? yT : y + high]].reverse(), o); face(wall, F, [[portal, d, y], [portal, d + th, y], [portal, d + th, wallTop ? yT : y + high], [portal, d, wallTop ? yT : y + high]].reverse(), o);
-      if (wallTop) continue; slab(wall, F, -portal, portal, d, d + th, y + high, yT, { color: [L, L, L, 0] }, 'lrtb'); face(lamp, F, [[-portal + 0.1, d + 0.2, y + high - 0.004], [portal - 0.1, d + 0.2, y + high - 0.004], [portal - 0.1, d + 0.12, y + high - 0.004], [-portal + 0.1, d + 0.12, y + high - 0.004]]); face(wall, F, [[-portal, d + th, y + high], [portal, d + th, y + high], [portal, d, y + high], [-portal, d, y + high]], o);
+      if (wallTop) continue; slab(wall, F, -portal, portal, d, d + th, y + high, yT, { color: [L, L, L, 0] }, 'lrtb'); face(lamp, F, [[-portal + 0.1, d + 0.2, y + high - 0.012], [portal - 0.1, d + 0.2, y + high - 0.012], [portal - 0.1, d + 0.12, y + high - 0.012], [-portal + 0.1, d + 0.12, y + high - 0.012]]); face(wall, F, [[-portal, d + th, y + high], [portal, d + th, y + high], [portal, d, y + high], [-portal, d, y + high]], o);
       for (const s of [-1, 1]) slab(dark, F, s > 0 ? portal : -portal - 0.07, s > 0 ? portal + 0.07 : -portal, d - 0.02, d + 0.001, y, y + high + 0.07, {}, 'ob'); slab(dark, F, -portal, portal, d - 0.02, d + 0.001, y + high, y + high + 0.07, {}, 'olr');
       const n = blockCount(ti), label = k => text.block(ti, (k + n) % n); sign(F, label(b - 1), -1.02, -0.08, d - 0.03, y + high + 0.2, 0.47); sign(F, label(b), 0.08, 1.02, d - 0.03, y + high + 0.2, 0.47); } };
-  /** Sign facing the pitch: plate and print. */
-  const sign = (F, uv, l0, l1, d, y, h, S = dark) => { slab(S, F, l0 - 0.015, l1 + 0.015, d, d + 0.025, y - 0.015, y + h + 0.015); const p = [[l0, d - 0.004, y], [l1, d - 0.004, y], [l1, d - 0.004, y + h], [l0, d - 0.004, y + h]], i0 = signs.n; face(signs, F, p); uv.forEach((v, k) => { signs.t[(i0 + k) * 2] = v[0]; signs.t[(i0 + k) * 2 + 1] = v[1]; }); };
+  /** Sign facing the pitch. The print is the front of the plate: two faces close together would flicker from the far side. */
+  const sign = (F, uv, l0, l1, d, y, h) => { slab(dark, F, l0, l1, d, d + 0.03, y, y + h, {}, 'p'); const i0 = signs.n; face(signs, F, [[l0, d, y], [l1, d, y], [l1, d, y + h], [l0, d, y + h]]); uv.forEach((v, k) => { signs.t[(i0 + k) * 2] = v[0]; signs.t[(i0 + k) * 2 + 1] = v[1]; }); };
   backWall('concourse', T0.y1, T1.y0 - 0.5, false); backWall('boxes', T1.y1, T2.y0 - 0.5, false); backWall('skywalk', T2.y1, T2.y1 + 1.15, true);
 
   // ---- vomitories: walls beside the cut, head with parapet, a lit passage that ends at double doors
@@ -297,7 +303,7 @@ export function buildBowl(ctx) {
     const yF = rows[v.r0 + 1].y + up, yT = yE + up, sl = 0.12;                                      // parapet top follows the rake
     for (const s of [-1, 1]) { const a = s * w, b = s * o, fl = (S, p, q) => face(S, F, s > 0 ? p : p.slice().reverse(), q);
       fl(wall, [[a, v.d0 - sl, y], [a, v.d1, y], [a, v.d1, yT], [a, v.d0 - sl, yF]].reverse(), { shade: [1, 1, 0.8, 0.8] });
-      fl(wall, [[b, v.d0 - sl, y], [b, v.d1, y], [b, v.d1, yT], [b, v.d0 - sl, yF]], {});
+      fl(wall, [[b, v.d0 - sl, y - 0.25], [b, v.d1, y - 0.25], [b, v.d1, yT], [b, v.d0 - sl, yF]], {});
       fl(wall, [[a, v.d0 - sl, y], [b, v.d0 - sl, y], [b, v.d0 - sl, yF], [a, v.d0 - sl, yF]], {}); fl(wall, [[a, v.d0 - sl, yF], [b, v.d0 - sl, yF], [b, v.d1, yT], [a, v.d1, yT]], {});
       fl(wall, [[a, v.d1, y], [a, v.dEnd, y], [a, v.dEnd, yH], [a, v.d1, yH]].reverse(), { ...warm(0.55), shade: [1, 1, 0.8, 0.8] });
       const p = F.put(s * (w + 0.06), v.d0 - sl, 0), q = F.put(s * (w + 0.06), v.dEnd, 0), p2 = F.put(s * (o - 0.06), v.d0 - sl, 0), q2 = F.put(s * (o - 0.06), v.d1, 0); colliders.wall(p[0], p[2], q[0], q[2], y - 0.2, yH); colliders.wall(p2[0], p2[2], q2[0], q2[2], y, yT);
@@ -306,17 +312,18 @@ export function buildBowl(ctx) {
     slab(wall, F, -o, o, v.d1 - VOM.wall, v.d1, yH, yT, {}, 'b'); face(wall, F, [[-w, v.dEnd, yH], [w, v.dEnd, yH], [w, v.d1 - VOM.wall, yH], [-w, v.d1 - VOM.wall, yH]], warm(0.5));
     slab(steel, F, -w, w, v.d1 - 0.11, v.d1 - 0.07, yT + 0.08, yT + 0.12); { const p = F.put(-o, v.d1 - 0.09, 0), q = F.put(o, v.d1 - 0.09, 0); colliders.wall(p[0], p[2], q[0], q[2], yH + 0.05, yT); }
     face(wall, F, [[-w, v.dEnd, y], [w, v.dEnd, y], [w, v.dEnd, yH], [-w, v.dEnd, yH]], warm(0.45)); { const p = F.put(-w, v.dEnd - 0.05, 0), q = F.put(w, v.dEnd - 0.05, 0); colliders.wall(p[0], p[2], q[0], q[2], y - 0.2, yH); }
-    for (const s of [-1, 1]) { const l0 = s < 0 ? -0.82 : 0.012, l1 = s < 0 ? -0.012 : 0.82; slab(dark, F, l0, l1, v.dEnd - 0.05, v.dEnd, y, y + 2.02, { color: [1.6, 1.6, 1.6, 0.1] }, 'ob'); slab(steel, F, l0 + 0.08, l1 - 0.08, v.dEnd - 0.11, v.dEnd - 0.08, y + 0.98, y + 1.01); }
-    slab(wall, F, -o, o, v.d1 + 0.01, v.dEnd + 0.15, y - 0.25, yH + 0.25, { color: [0.6, 0.6, 0.6, 0] }, 'p');
+    for (const s of [-1, 1]) { const l0 = s < 0 ? -0.82 : 0.012, l1 = s < 0 ? -0.012 : 0.82; { const i0 = wall.n; slab(wall, F, l0, l1, v.dEnd - 0.05, v.dEnd, y, y + 2.02, { color: [0.1, 0.33, 0.4, 0.35] }, 'ob'); flatUV(wall, i0); } slab(dark, F, s * 0.3 - 0.09, s * 0.3 + 0.09, v.dEnd - 0.056, v.dEnd - 0.04, y + 1.2, y + 1.8, { color: [0.35, 0.4, 0.42, 0] }, 'o'); slab(steel, F, l0 + 0.08, l1 - 0.08, v.dEnd - 0.11, v.dEnd - 0.08, y + 0.98, y + 1.01); }
+    slab(wall, F, -o, o, v.d1 + 0.01, v.dEnd + 0.15, y - 0.25, yH + 0.25, { color: [0.6, 0.6, 0.6, 0] }, 'pb'); face(wall, F, [[-o, v.dEnd + 0.15, y - 0.25], [o, v.dEnd + 0.15, y - 0.25], [o, v.d0, y - 0.25], [-o, v.d0, y - 0.25]], { color: [0.6, 0.6, 0.6, 0] });
     face(lamp, F, [[-0.08, v.dEnd - 0.3, yH - 0.01], [0.08, v.dEnd - 0.3, yH - 0.01], [0.08, v.d1 + 0.1, yH - 0.01], [-0.08, v.d1 + 0.1, yH - 0.01]]);
     sign(F, text.exit, -0.32, 0.32, v.dEnd - 0.04, y + 2.08, 0.2); const n = blockCount(v.tier), hS = 0.5, yS = yH + 0.3; sign(F, text.block(v.tier, (v.b - 1 + n) % n), -0.98, -0.04, v.d1 - VOM.wall - 0.03, yS, hS - 0.03); sign(F, text.block(v.tier, v.b), 0.04, 0.98, v.d1 - VOM.wall - 0.03, yS, hS - 0.03);
     const c = [[-w, v.d0 - 0.3], [w, v.d0 - 0.3], [w, v.dEnd], [-w, v.dEnd]].map(([l, d]) => { const q = F.put(l, d, 0); return [q[0], q[2]]; }); colliders.floor(c, y); }
 
-  // ---- static meshes
-  const baked = (base, key) => { const m = base.clone(); m.vertexColors = true; m.name = 'bowl-' + key; m.shadowSide = THREE.DoubleSide; m.normalScale.setScalar({ concrete: 0.55, steps: 0.55, dark: 0.25 }[key] || 1); return patch(m, 'bowl-glow', { e: GLOW }); };
+  // ---- static meshes. Thin parts of metal take one point of their texture: its grain is made for sheets
+  flatUV(dark); flatUV(steel);
+  const baked = (base, key) => { const m = base.clone(); m.vertexColors = true; m.name = 'bowl-' + key; if (key === 'concrete') m.shadowSide = THREE.DoubleSide; m.normalScale.setScalar({ concrete: 0.55, steps: 0.55, dark: 0.25 }[key] || 1); return patch(m, 'bowl-glow', { e: GLOW }); };
   const concreteM = baked(M.concrete, 'concrete'), wallM = baked(M.concreteWall, 'wall'), darkM = baked(M.steelDark, 'dark'), bronzeM = baked(M.bronze, 'bronze');
   const put = (S, material, cast = false) => { if (!S.n) return; const m = new THREE.Mesh(S.geometry(), material); m.castShadow = cast; m.receiveShadow = true; m.matrixAutoUpdate = false; group.add(m); return m; };
-  put(concrete, concreteM, true); put(wall, wallM, true); put(bronze, bronzeM, true); put(steel, M.steel); put(dark, darkM); put(amber, M.lampAccent); put(lamp, M.lampWarm); put(signs, new THREE.MeshStandardMaterial({ map: text.map, emissiveMap: text.map, emissive: 0xffffff, emissiveIntensity: 0.22, roughness: 0.8 }));
+  put(concrete, concreteM, true); put(wall, wallM, true); put(bronze, bronzeM); put(steel, M.steel); put(dark, darkM); put(amber, M.lampAccent); put(lamp, M.lampWarm); put(signs, new THREE.MeshStandardMaterial({ map: text.map, emissiveMap: text.map, emissive: 0xffffff, emissiveIntensity: 0.35, roughness: 1, envMapIntensity: 0.5 }));
   const pane = put(glass, M.glass); pane.renderOrder = 5; pane.receiveShadow = false;
 
   // ---- aisles: items [x, y, z, yaw] and [rise, width, 0, 0] of every step between two rows
@@ -328,12 +335,12 @@ export function buildBowl(ctx) {
         for (const [pt, n, uv] of [[q(-h, 0, y), 0, [0, 0]], [q(h, 0, y), 0, [1, 0]], [q(h, TREAD, y + rise), 0, [1, kind]], [q(-h, TREAD, y + rise), 0, [0, kind]], [q(-h, 0, y), -1, [0.1, 0.4]], [q(-h, TREAD, y + rise), -1, [0.1, 0.5]], [q(-h, TREAD, y), -1, [0.2, 0.4]], [q(h, 0, y), 1, [0.1, 0.4]], [q(h, TREAD, y), 1, [0.2, 0.4]], [q(h, TREAD, y + rise), 1, [0.1, 0.5]]]) { ramp.p.push(...pt); ramp.t.push(...uv); ramp.c.push(...c, light); n ? ramp.n.push(-p.nz * n, 0, p.nx * n) : ramp.n.push(-p.nx * fw, up, -p.nz * fw); }
         ramp.i.push(k, k + 1, k + 2, k, k + 2, k + 3, k + 4, k + 5, k + 6, k + 7, k + 8, k + 9); }
       if (i % 4 === 1 && i + 2 < rows.length && !(v && i + 2 >= v.r0 && i <= v.rE)) { const p = at(ti, b, 0.2, rows[i].d), e = at(ti, b, 0.2, rows[i].d + 2 * TREAD); hoops.iA.push(p.x, rows[i].y, p.z, Math.atan2(-p.nx, -p.nz)); hoops.iR.push(rise, 1, 1, 0); colliders.wall(p.x + p.nx * 0.12, p.z + p.nz * 0.12, e.x + e.nx * 0.12, e.z + e.nz * 0.12, rows[i].y, rows[i + 2].y + 0.95); }
-      if (i > 0) { const j = i, side = v && j > v.r0 && j <= v.rE ? VOM.half + VOM.wall + VOM.lane : AISLE / 2, p = at(ti, b, side + 0.14, rows[j].d - 0.006), uv = text.row(j + 1); plates.iA.push(p.x, rows[j].y - 0.075, p.z, Math.atan2(-p.nx, -p.nz)); plates.iR.push(uv[0][0], uv[0][1], uv[2][0], uv[2][1]); }
+      if (i > 0) { const j = i, side = v && j > v.r0 && j <= v.rE ? VOM.half + VOM.wall + VOM.lane : AISLE / 2, p = at(ti, b, side + 0.14, rows[j].d - 0.008), uv = text.row(j + 1); plates.iA.push(p.x, rows[j].y - 0.075, p.z, Math.atan2(-p.nx, -p.nz)); plates.iR.push(uv[0][0], uv[0][1], uv[2][0], uv[2][1]); }
     } } });
   const F4 = a => new Float32Array(a), kit = (o) => ({ iA: [4, F4(o.iA)], iR: [4, F4(o.iR)] });
   const stepM = patch(baked(M.concrete, 'steps'), 'bowl-steps', { vp: 'attribute vec4 iA, iR;', v: `P.x *= iR.y; P.y *= iR.x; vColor.rgb *= iR.z; ${PLACE}`, e: GLOW });
   const hoopM = patch(M.steel.clone(), 'bowl-hoop', { vp: 'attribute vec4 iA, iR;', v: `P.y += iR.x * (-P.z - .12) / ${TREAD}; ${PLACE}` });
-  const plateM = patch(new THREE.MeshStandardMaterial({ map: text.map, emissiveMap: text.map, emissive: 0xffffff, emissiveIntensity: 0.12, roughness: 0.8 }), 'bowl-plate', { vp: 'attribute vec4 iA, iR;', v: `vMapUv = mix(iR.xy, iR.zw, uv); vEmissiveMapUv = vMapUv; ${PLACE}` });
+  const plateM = patch(new THREE.MeshStandardMaterial({ map: text.map, emissiveMap: text.map, emissive: 0xffffff, emissiveIntensity: 0.12, roughness: 1 }), 'bowl-plate', { vp: 'attribute vec4 iA, iR;', v: `vMapUv = mix(iR.xy, iR.zw, uv); vEmissiveMapUv = vMapUv; ${PLACE}` });
   const near = [2, 3].map(k => new NearSet(group, stepModel(k), stepM, kit(steps[k]), { r1: STEP_RANGE, cap: 1400 }));
   near.push(new NearSet(group, hoopModel(), hoopM, kit(hoops), { r1: RAIL_RANGE, cap: 700 }), new NearSet(group, new THREE.PlaneGeometry(0.2, 0.1), plateM, kit(plates), { r1: SIGN_RANGE, cap: 300 }));
   { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(ramp.p, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(ramp.n, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(ramp.t, 2)); g.setAttribute('aC', new THREE.Float32BufferAttribute(ramp.c, 4)); g.setIndex(ramp.i); g.computeBoundingSphere();
@@ -343,18 +350,19 @@ export function buildBowl(ctx) {
   // ---- seats
   const S = seatField(), iA = [4, S.pos], iB = [4, new Float32Array(S.n * 4)]; for (let k = 0; k < S.n; k++) { const f = daylight(S.tier[k], S.row[k]); for (let j = 0; j < 3; j++) iB[1][k * 4 + j] = S.col[k * 3 + j] * f; iB[1][k * 4 + 3] = S.stands[k] ? 2 : S.rank[k]; }
   const seatM = patch(Object.assign(M.seat.clone(), { vertexColors: true }), 'bowl-seat', { ...SEAT_VERT, uniforms: { uCrowd } });
-  near.push(new NearSet(group, seatModel(true), seatM, { iA, iB }, { r1: NEAR, cap: 520 }), new NearSet(group, seatModel(false), seatM, { iA, iB }, { r0: NEAR, r1: MID, wedges: 8, cap: 1700 }));
-  farSeats(group, S, M, uP);
+  const light = new NearSet(group, seatModel(false), seatM, { iA, iB }, { r1: 0, wedges: 8, cap: ctx.quality === 'high' ? 3200 : 1700 }); const full = new NearSet(group, seatModel(true), seatM, { iA, iB }, { r1: 0, cap: 400 }); near.push(full, light);
+  farSeats(group, S, M, uP, uMid);
 
-  const follow = follower(uP, (x, y, z) => { for (const s of near) s.fill(x, y, z); }), update = (dt, st) => { uCrowd.value = st.crowd; follow(st.playerPos, 0); };
+  // people hide the seats they sit on: the fuller the house, the sooner the plain rows take over
+  const follow = follower(uP, (x, y, z) => { const c = uCrowd.value; full.r1 = light.r0 = NEAR[0] + (NEAR[1] - NEAR[0]) * c; light.r1 = uMid.value = reach * (MID[0] + (MID[1] - MID[0]) * c); for (const s of near) s.fill(x, y, z); }), update = (dt, st) => { uCrowd.value = st.crowd; follow(st.playerPos, Math.round(st.crowd * 50)); };
   update(0, state); return { group, update };
 }
 
 /** Far seats: front, top and back of a row of seats as one strip per run; the colour of each seat comes from a texture. */
-function farSeats(group, S, M, uP) {
+function farSeats(group, S, M, uP, uMid) {
   const W = 2048, H = FIRST[2] + T2.rows.length, px = new Uint8Array(W * H * 4), SECT = 6, sets = Array.from({ length: SECT }, () => ({ p: [], n: [], c: [], s: [], i: [] })), enc = v => Math.round(255 * Math.min(1, v <= 0.0031308 ? 12.92 * v : 1.055 * Math.pow(v, 1 / 2.4) - 0.055));
   for (let k = 0; k < W * H; k++) { px[k * 4] = enc(TEALS[0][0]); px[k * 4 + 1] = enc(TEALS[0][1]); px[k * 4 + 2] = enc(TEALS[0][2]); px[k * 4 + 3] = 255; }
-  const prof = [[-0.1, 0.2, 0.3], [-0.055, 0.79, 0.9], [0.13, 0.8, 0.62], [0.13, 0.845, 1], [0.27, 0.855, 1.05], [0.17, 0.38, 0.45]];             // [d, y, shade] from the seat line
+  const prof = [[-0.1, 0.2, 0.3], [-0.055, 0.79, 0.86], [0.13, 0.845, 0.96], [0.27, 0.855, 1.05], [0.17, 0.38, 0.45]];             // [d, y, shade] from the seat line
   for (const r of S.runs) { const L = ringLength(r.d), v = FIRST[r.tier] + r.row, y = TIERS[r.tier].rows[r.row].y, light = daylight(r.tier, r.row);
     for (let k = 0; k < r.n; k++) { const s = r.s0 + k * SEAT_WIDTH, a = Math.floor(s / L * W), b = Math.ceil((s + SEAT_WIDTH) / L * W), j = (r.first + k) * 3, c = [enc(S.col[j]), enc(S.col[j + 1]), enc(S.col[j + 2])]; for (let q = a; q < b; q++) { const o = (v * W + (q % W)) * 4; px[o] = c[0]; px[o + 1] = c[1]; px[o + 2] = c[2]; } }
     const n = r.corner ? Math.max(1, Math.ceil(r.n * SEAT_WIDTH / (FRONT.r + r.d) / 0.085)) : 1, mid = (r.s0 + r.n * SEAT_WIDTH / 2) / L, o = sets[Math.floor(mid * SECT) % SECT];
@@ -363,9 +371,9 @@ function farSeats(group, S, M, uP) {
         o.p.push(p.x + p.nx * d0, y + y0, p.z + p.nz * d0, p.x + p.nx * d1, y + y1, p.z + p.nz * d1); for (const f of [f0, f1]) { o.n.push(p.nx * nd, ny, p.nz * nd); o.c.push(f * light, f * light, f * light); o.s.push(s / L, (v + 0.5) / H, r.n * k / n, f === f0 ? y0 : y1); }
         if (k) o.i.push(at0 - 2, at0, at0 + 1, at0 - 2, at0 + 1, at0 - 1); } } }
   const map = new THREE.DataTexture(px, W, H); map.colorSpace = THREE.SRGBColorSpace; map.wrapS = THREE.RepeatWrapping; map.magFilter = THREE.NearestFilter; map.minFilter = THREE.LinearMipmapLinearFilter; map.generateMipmaps = true; map.anisotropy = 4; map.needsUpdate = true;
-  const material = patch(Object.assign(M.seat.clone(), { vertexColors: true, roughness: 0.62 }), 'bowl-far', { vp: 'attribute vec4 aS; varying vec4 vS; varying vec3 vW;', v: 'vS = aS; vW = P;', fp: 'varying vec4 vS; varying vec3 vW; uniform vec3 uP; uniform sampler2D uSeats;', uniforms: { uP, uSeats: { value: map } },
-    f: `if (distance(vW, uP) < ${MID.toFixed(1)}) discard;
-    { float x = abs(fract(vS.z) - .5), px = fwidth(vS.z), top = vS.w > .795 ? .865 : .8, half_ = .445 - .1 * smoothstep(top - .1, top, vS.w) * smoothstep(top - .1, top, vS.w), out_ = smoothstep(half_ - px * .5, half_ + px * .5, x), fine = 1. - smoothstep(.12, .4, px);
+  const material = patch(Object.assign(M.seat.clone(), { vertexColors: true, roughness: 0.62 }), 'bowl-far', { vp: 'attribute vec4 aS; varying vec4 vS; varying vec3 vW;', v: 'vS = aS; vW = P;', fp: 'varying vec4 vS; varying vec3 vW; uniform vec3 uP; uniform float uMid; uniform sampler2D uSeats;', uniforms: { uP, uMid, uSeats: { value: map } },
+    f: `if (distance(vW, uP) < uMid) discard;
+    { float x = abs(fract(vS.z) - .5), px = fwidth(vS.z), top = vS.w > .792 ? .865 : .8, half_ = .445 - .1 * smoothstep(top - .1, top, vS.w) * smoothstep(top - .1, top, vS.w), out_ = smoothstep(half_ - px * .5, half_ + px * .5, x), fine = 1. - smoothstep(.12, .4, px);
       if (out_ > .5 && fine > .5) discard;                                                        // near enough to look through between two seats
       diffuseColor.rgb *= texture2D(uSeats, vS.xy).rgb * (1. - .3 * fine * smoothstep(.2, .44, x)) * mix(.84, 1. - .9 * out_, fine); }` });
   for (const o of sets) { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(o.p, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(o.n, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(o.c, 3)); g.setAttribute('aS', new THREE.Float32BufferAttribute(o.s, 4)); g.setIndex(o.i); g.computeBoundingSphere();
@@ -378,13 +386,13 @@ function stepModel(n) {
   for (let j = 1; j <= n; j++) { const d = g * j, y = j / n, last = j === n;
     if (!last) { face(S, F, [[-0.5, d, 0], [0.5, d, 0], [0.5, d, y], [-0.5, d, y]], { ...o, shade: [0.6, 0.6, 0.95, 0.95] }); face(S, F, [[-0.5, d + e, y], [0.5, d + e, y], [0.5, d + g, y], [-0.5, d + g, y]], { ...o, shade: [1, 1, 0.66, 0.66] });
       face(S, F, [[-0.5, d + g, 0], [-0.5, d, 0], [-0.5, d, y], [-0.5, d + g, y]], { ...o, shade: [0.6, 0.6, 0.9, 0.9] }); face(S, F, [[0.5, d, 0], [0.5, d + g, 0], [0.5, d + g, y], [0.5, d, y]], { ...o, shade: [0.6, 0.6, 0.9, 0.9] }); }
-    const lift = last ? 0.012 : 0; face(S, F, [[-0.5, d, y + lift], [0.5, d, y + lift], [0.5, d + e, y + lift], [-0.5, d + e, y + lift]], A); face(S, F, [[-0.5, d - 0.004, y - 0.05], [0.5, d - 0.004, y - 0.05], [0.5, d - 0.004, y + lift], [-0.5, d - 0.004, y + lift]], A); }
+    const lift = last ? 0.012 : 0, f = d - (last ? 0.018 : 0.004); face(S, F, [[-0.5, f, y + lift], [0.5, f, y + lift], [0.5, d + e, y + lift], [-0.5, d + e, y + lift]], A); face(S, F, [[-0.5, f, y - 0.05], [0.5, f, y - 0.05], [0.5, f, y + lift], [-0.5, f, y + lift]], A); }   // the riser of a corner is hollow: stand clear of it
   for (let k = 0; k < S.n; k++) if (S.c[k * 4] > 1.5) S.t[k * 2] = S.t[k * 2 + 1] = 0.3; else S.t[k * 2] *= AISLE;             // amber paint: one point of the texture
   return S.geometry();
 }
 /** Handrail over two rows: a bent tube with a second bar, sheared to the rake by its shader. */
 function hoopModel() {
-  const M = new Model(), len = 2 * TREAD, path = [[-0.12, 0], [-0.12, 0.84], [-0.135, 0.9], [-0.19, 0.935], [-0.12 - len + 0.07, 0.935], [-0.12 - len + 0.015, 0.9], [-0.12 - len, 0.84], [-0.12 - len, 0]], N = 7;
+  const M = new Model(), len = 2 * TREAD, path = [[-0.12, 0], [-0.12, 0.84], [-0.135, 0.9], [-0.19, 0.935], [-0.12 - len + 0.07, 0.935], [-0.12 - len + 0.015, 0.9], [-0.12 - len, 0.84], [-0.12 - len, 0]], N = 5;
   const run = (pts, r) => { let prev; pts.forEach(([z, y], k) => { const a = pts[Math.max(0, k - 1)], b = pts[Math.min(pts.length - 1, k + 1)], l = Math.hypot(b[0] - a[0], b[1] - a[1]), tz = (b[0] - a[0]) / l, ty = (b[1] - a[1]) / l, ringIds = []; for (let q = 0; q <= N; q++) { const w = q / N * 2 * Math.PI, c = Math.cos(w), s = Math.sin(w), n = [c, -s * tz, s * ty]; ringIds.push(M.add([n[0] * r, y + n[1] * r, z + n[2] * r], n, [1, 1, 1], [0, 0])); }
     if (prev) for (let q = 0; q < N; q++) M.quad(prev[q], ringIds[q], ringIds[q + 1], prev[q + 1]); prev = ringIds; }); };
   run(path, 0.021); run([[-0.12, 0.5], [-0.12 - len, 0.5]], 0.014);
@@ -397,7 +405,7 @@ function signAtlas() {
   const base = [0, blockCount(0), blockCount(0) + blockCount(1)], rowBase = base[2] + blockCount(2), exit = rowBase + 30;
   const map = canvasTexture(COLS * CW, ROWS * CH, g => { g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = '#0c323c'; g.fillRect(0, 0, COLS * CW, ROWS * CH);
     const put = (k, bg, draw) => { const x = (k % COLS) * CW, y = Math.floor(k / COLS) * CH; g.save(); g.translate(x, y); g.beginPath(); g.rect(0, 0, CW, CH); g.clip(); g.fillStyle = bg; g.fillRect(0, 0, CW, CH); draw(); g.restore(); };
-    TIERS.forEach((T, ti) => { for (let b = 0; b < blockCount(ti); b++) put(base[ti] + b, '#0c3a46', () => { g.fillStyle = '#e09f3e'; g.beginPath(); g.moveTo(0, 60); g.lineTo(18, 50); g.lineTo(30, 56); g.lineTo(52, 44); g.lineTo(74, 57); g.lineTo(96, 48); g.lineTo(128, 60); g.lineTo(128, 64); g.lineTo(0, 64); g.fill(); g.fillStyle = '#f4f1e8'; g.font = 'bold 44px Arial, sans-serif'; g.fillText(String((ti + 1) * 100 + b + 1), 64, 27); }); });
+    TIERS.forEach((T, ti) => { for (let b = 0; b < blockCount(ti); b++) put(base[ti] + b, '#06323f', () => { g.fillStyle = '#e09f3e'; g.beginPath(); g.moveTo(0, 60); g.lineTo(18, 50); g.lineTo(30, 56); g.lineTo(52, 44); g.lineTo(74, 57); g.lineTo(96, 48); g.lineTo(128, 60); g.lineTo(128, 64); g.lineTo(0, 64); g.fill(); g.fillStyle = '#f4f1e8'; g.font = 'bold 44px Arial, sans-serif'; g.fillText(String((ti + 1) * 100 + b + 1), 64, 27); }); });
     for (let r = 1; r <= 28; r++) put(rowBase + r - 1, '#e9e6dc', () => { g.fillStyle = '#10363f'; g.font = 'bold 50px Arial, sans-serif'; g.fillText(String(r), 50, 35); g.font = '26px "Microsoft YaHei", "Noto Sans SC", sans-serif'; g.fillText('排', 104, 38); });
     put(exit, '#0f6b52', () => { g.fillStyle = '#f2fff8'; g.font = 'bold 34px "Microsoft YaHei", "Noto Sans SC", sans-serif'; g.fillText('出口', 46, 34); g.beginPath(); g.moveTo(92, 14); g.lineTo(116, 32); g.lineTo(92, 50); g.fill(); }); });
   return { map, block: (ti, b) => cell(base[ti] + b), row: r => cell(rowBase + r - 1), exit: cell(exit) };

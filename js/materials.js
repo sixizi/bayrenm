@@ -59,8 +59,8 @@ export function makeMaterials(renderer, quality = 'medium') {
   surface('wood', { color: 0x9c6b3f, size: 1.2, relief: 0.25, rough: [0.38, 0.62], height: (x, y) => grain(x, y) * groove(x, n / 4, n / 200), tint: h => 0.66 + 0.5 * h });
   surface('leather', { color: 0x1c2326, size: 0.6, relief: 0.22, rough: [0.62, 0.42], height: (x, y) => 0.75 * fine[I(x, y)] + 0.25 * cloud[I(x, y)], tint: (h, x, y) => 0.86 + 0.2 * cloud[I(x, y)] });
   surface('steel', { color: 0xb4b8bb, size: 1.5, relief: 0.08, rough: [0.28, 0.5], metalness: 0.95, height: (x, y) => 0.8 * fine[I((x >> 4) % n, y)] + 0.2 * cloud[I(x, y)], tint: h => 0.9 + 0.16 * h });
-  surface('steelPainted', { color: 0xdadcdb, size: 2, relief: 0.12, rough: [0.4, 0.6], metalness: 0.15, height: (x, y) => fine[I(x, y)], tint: (h, x, y) => 0.94 + 0.08 * cloud[I(x, y)] });
-  surface('steelDark', { color: 0x2b3034, size: 2, relief: 0.15, rough: [0.45, 0.7], metalness: 0.6, height: (x, y) => fine[I(x, y)], tint: (h, x, y) => 0.85 + 0.3 * cloud[I(x, y)] });
+  surface('steelPainted', { color: 0xdadcdb, size: 2, relief: 0.03, rough: [0.4, 0.6], metalness: 0.15, height: (x, y) => fine[I(x, y)], tint: (h, x, y) => 0.94 + 0.08 * cloud[I(x, y)] });
+  surface('steelDark', { color: 0x2b3034, size: 2, relief: 0.03, rough: [0.45, 0.7], metalness: 0.6, height: (x, y) => fine[I(x, y)], tint: (h, x, y) => 0.85 + 0.3 * cloud[I(x, y)] });
   surface('bronze', { color: COLORS.bronze, size: 5, relief: 0.12, rough: [0.26, 0.6], metalness: 0.9, side: THREE.DoubleSide, height: (x, y) => 0.6 * cloud[I(x, y)] + 0.4 * fine[I((x >> 3) % n, y)], tint: (h, x, y) => 0.72 + 0.5 * blot[I(x, y)] });
   surface('asphalt', { color: 0x4a4c4e, size: 2.5, relief: 1, rough: [0.85, 1], height: (x, y) => 0.8 * fine[I(x, y)] + 0.2 * cloud[I(x, y)], tint: h => 0.6 + 0.7 * h });
 

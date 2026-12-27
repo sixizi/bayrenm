@@ -5,7 +5,8 @@
 //   const sky = buildSky(ctx); scene.add(sky.group); scene.fog = sky.fog;
 //   sky.jump(mode)          switch without a fade; afterwards PMREMGenerator.fromScene(sky.envScene) gives the environment of that mode
 //   sky.exposure, sky.envIntensity    the values for this moment (they fade); sky.look[mode] holds the fixed ones
-//   sky.refreshShadow()     the shadow map is drawn on demand only: call this when something that casts a shadow was shown, hidden or moved
+//   sky.refreshShadow(), or state.shadowDirty = true    the shadow map is drawn on demand only (and when mode or zone change):
+//                           use one of them when something that casts a shadow was shown, hidden or moved
 //   sky.indoor = 0..1       takes sun and floods away in closed rooms (the floods cast no shadow, so they would shine through walls)
 import { ring, FACADE, ROOF, FRONT } from './plan.js';
 import { rng } from './util.js';
@@ -28,10 +29,10 @@ export class ModeFade {
 const LOOK = {
   day: { dir: [-90, 118, 70], sun: 0xfff0da, sunI: 3.4, hemiSky: 0xc4dcf5, hemiGround: 0x948d78, hemiI: 0.55, flood: 0, fog: 0xc6d7e4, fogD: 0.00095, exposure: 0.82, env: 0.62,
     zenith: 0x2a68b4, mid: 0x7fb0dd, horizon: 0xd3e2ec, glow: 0xfff4e0, glowI: 0.5, cloudLit: 0xffffff, cloudDark: 0xa9b9cb, cover: 0.5, ridge: 0x8ba6bd, ground: 0x8b8a80, disc: 14, stars: 0 },
-  dusk: { dir: [-100, 24, 62], sun: 0xff9c5a, sunI: 2.7, hemiSky: 0x7d8cc0, hemiGround: 0x6b5a52, hemiI: 0.6, flood: 0.55, fog: 0xc09a8c, fogD: 0.00105, exposure: 0.95, env: 0.75,
-    zenith: 0x27406f, mid: 0x7a7ca2, horizon: 0xf6b27c, glow: 0xff8a48, glowI: 1.0, cloudLit: 0xffb486, cloudDark: 0x625f7e, cover: 0.47, ridge: 0x6d6580, ground: 0x4c4544, disc: 9, stars: 0.12 },
-  night: { dir: [70, 95, 60], sun: 0x9fb6ee, sunI: 0.22, hemiSky: 0x3a4a78, hemiGround: 0x2b2c30, hemiI: 0.55, flood: 1, fog: 0x121a2c, fogD: 0.00125, exposure: 1.0, env: 0.85,
-    zenith: 0x050a19, mid: 0x0c1630, horizon: 0x22304f, glow: 0x5a78b8, glowI: 0.1, cloudLit: 0x2a3654, cloudDark: 0x0b1122, cover: 0.52, ridge: 0x0d1424, ground: 0x14161a, disc: 1.1, stars: 1 },
+  dusk: { dir: [-100, 24, 62], sun: 0xffa866, sunI: 2.7, hemiSky: 0x93a2c4, hemiGround: 0x6b5f55, hemiI: 0.6, flood: 0.5, fog: 0xc2a08e, fogD: 0.00105, exposure: 0.95, env: 0.68,
+    zenith: 0x27406f, mid: 0x7f88a6, horizon: 0xf4b482, glow: 0xff8a48, glowI: 1.0, cloudLit: 0xffb486, cloudDark: 0x625f7e, cover: 0.47, ridge: 0x6d6580, ground: 0x4c4544, disc: 9, stars: 0.03 },
+  night: { dir: [70, 95, 60], sun: 0x9fb6ee, sunI: 0.22, hemiSky: 0x3f5080, hemiGround: 0x33343a, hemiI: 1.0, flood: 1, fog: 0x18223a, fogD: 0.00125, exposure: 1.0, env: 0.85,
+    zenith: 0x050a19, mid: 0x0c1630, horizon: 0x202e4c, glow: 0x5a78b8, glowI: 0.1, cloudLit: 0x2a3654, cloudDark: 0x0b1122, cover: 0.52, ridge: 0x0d1424, ground: 0x14161a, disc: 1.1, stars: 1 },
 };
 const COLOURS = ['zenith', 'mid', 'horizon', 'glow', 'cloudLit', 'cloudDark', 'ridge', 'ground'], NUMBERS = ['glowI', 'cover', 'disc'];
 
@@ -76,7 +77,7 @@ const FAR = `
 `;
 const domeVertex = `varying vec3 vDir; void main() { vDir = position; gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * position, 1.0); ${FAR} }`;
 const domeFragment = `
-  uniform vec3 zenith, mid, horizon, glow, cloudLit, cloudDark, ridge, ground, sunDir, sunColour; uniform float glowI, cover, disc, time; uniform sampler2D noise, ridges; varying vec3 vDir;
+  uniform vec3 haze2, zenith, mid, horizon, glow, cloudLit, cloudDark, ridge, ground, sunDir, sunColour; uniform float glowI, cover, disc, time; uniform sampler2D noise, ridges; varying vec3 vDir;
   void main() {
     vec3 d = normalize(vDir); float h = d.y, up = max(h, 0.0), mu = max(dot(d, sunDir), 0.0);
     vec3 col = mix(horizon, mid, 1.0 - exp(-up * 9.0)); col = mix(col, zenith, 1.0 - exp(-up * 2.1));
@@ -94,12 +95,13 @@ const domeFragment = `
       // three ridges in the haze, the nearest darkest
       float a = atan(d.z, d.x) * 0.15915494; vec3 r = texture2D(ridges, vec2(a, 0.5)).rgb, top = vec3(0.075, 0.056, 0.042) + r * vec3(0.105, 0.062, 0.034), e = vec3(0.0011);
       vec3 on = 1.0 - smoothstep(top - e, top + e, vec3(h)), haze = horizon + glow * glowI * 0.4 * pow(mu, 5.0);
-      col = mix(col, mix(haze, ridge, 0.42 - 0.9 * (top.r - h)), on.r); col = mix(col, mix(haze, ridge, 0.62 - 1.4 * (top.g - h)), on.g); col = mix(col, mix(haze, ridge, 0.86 - 2.2 * (top.b - h)), on.b);
+      vec3 body = vec3(0.38, 0.6, 0.85) * smoothstep(vec3(0.0), top, vec3(h));                       // mist lies in the valleys
+      col = mix(col, mix(haze, ridge, body.r), on.r); col = mix(col, mix(haze, ridge, body.g), on.g); col = mix(col, mix(haze, ridge, body.b), on.b);
     } else {
       #ifdef ENV
         col = mix(mix(horizon, ridge, 0.5), ground, smoothstep(0.0, 0.10, -h));
       #else
-        col = mix(horizon, ridge, 0.5);
+        col = mix(horizon + glow * glowI * 0.4 * pow(mu, 5.0), haze2, smoothstep(0.0, 0.05, -h));
       #endif
     }
     gl_FragColor = vec4(col, 1.0);
@@ -114,6 +116,7 @@ export function buildSky(ctx) {
   // --- dome, stars
   const U = { noise: { value: noiseTexture(THREE, 256) }, ridges: { value: ridgeTexture(THREE, 2048) }, sunDir: { value: new THREE.Vector3(0, 1, 0) }, sunColour: { value: new THREE.Color() }, time: { value: 0 } };
   for (const k of COLOURS) U[k] = { value: new THREE.Color() };
+  U.haze2 = { value: new THREE.Color() };                                 // the colour of the fog
   for (const k of NUMBERS) U[k] = { value: 0 };
   const domeMaterial = env => new THREE.ShaderMaterial({ uniforms: { ...U }, vertexShader: domeVertex, fragmentShader: domeFragment, side: THREE.BackSide, depthWrite: false, fog: false, defines: env ? { ENV: 1 } : {} });
   const sphere = new THREE.SphereGeometry(1, 48, 24), dome = new THREE.Mesh(sphere, domeMaterial(false));
@@ -133,7 +136,7 @@ export function buildSky(ctx) {
   const sun = new THREE.DirectionalLight(0xffffff, 1), hemi = new THREE.HemisphereLight(0xffffff, 0x888888, 1), size = { low: 1024, medium: 2048, high: 4096 }[quality];
   sun.castShadow = true; sun.shadow.mapSize.set(size, size); sun.shadow.autoUpdate = false; sun.target.position.set(0, 25, 0); group.add(sun, sun.target, hemi);
   // The floods stand for the whole ring of lamps: one over each long side, aimed across the pitch. Their range ends short of the facade.
-  const floods = [-1, 1].map(s => { const l = new THREE.SpotLight(0xf4f7ff, 0, 145, 1.26, 0.4, 0); l.position.set(0, 54, s * (FRONT.hz + ROOF.inner - 2)); l.target.position.set(0, 0, -s * 14); group.add(l, l.target); return l; });
+  const floods = [-1, 1].map(s => { const l = new THREE.SpotLight(0xf4f7ff, 0, 150, 1.26, 0.4, 0); l.position.set(0, 54, s * (FRONT.hz + ROOF.inner - 2)); l.target.position.set(0, 0, -s * 14); group.add(l, l.target); return l; });
 
   // Shadow box: the bowl with its roof, seen from the sun. The far side reaches to where the shadow of the roof meets the ground.
   const hull = []; for (let i = 0; i < 48; i++) { const p = ring(FACADE.d + 5, i / 48); hull.push([p.x, 0, p.z], [p.x, 64, p.z]); }
@@ -162,15 +165,16 @@ export function buildSky(ctx) {
   function apply() {
     dir.set(0, 0, 0); for (const m of MODES) { q.set(...LOOK[m].dir).normalize(); dir.addScaledVector(q, fade.w[m]); } dir.normalize();
     U.sunDir.value.copy(dir); for (const k of COLOURS) mixColour(k, U[k].value); for (const k of NUMBERS) U[k].value = mixNumber(k);
-    mixColour('sun', sun.color); U.sunColour.value.copy(sun.color); mixColour('hemiSky', hemi.color); mixColour('hemiGround', hemi.groundColor); mixColour('fog', fog.color);
+    mixColour('sun', sun.color); U.sunColour.value.copy(sun.color); mixColour('hemiSky', hemi.color); mixColour('hemiGround', hemi.groundColor); mixColour('fog', fog.color); U.haze2.value.copy(fog.color);
     fog.density = mixNumber('fogD'); sky.exposure = mixNumber('exposure'); sky.envIntensity = mixNumber('env'); starMaterial.uniforms.amount.value = mixNumber('stars'); starField.visible = mixNumber('stars') > 0.01;
-    const open = 1 - sky.indoor; sun.intensity = mixNumber('sunI') * open; hemi.intensity = mixNumber('hemiI') * (1 - 0.6 * sky.indoor); for (const l of floods) l.intensity = 1.55 * mixNumber('flood') * open;
+    const open = 1 - sky.indoor; sun.intensity = mixNumber('sunI') * open; hemi.intensity = mixNumber('hemiI') * (1 - 0.6 * sky.indoor); const lamps = mixNumber('flood'); for (const l of floods) { l.intensity = 4.4 * lamps * open; l.visible = lamps > 0; }   // a lamp that is off still costs 2 to 3 ms on an Intel UHD; by mode only, since a change rebuilds the shaders
     fit();
   }
   function update(dt, st) {
     U.time.value = st.time; const moving = fade.step(dt, st.mode);
     if (moving || sky.indoor !== lastIndoor) { lastIndoor = sky.indoor; apply(); }
     if (st.zone !== zone) { zone = st.zone; pending = Math.max(pending, 2); }
+    if (st.shadowDirty) { st.shadowDirty = false; pending = Math.max(pending, 2); }                 // set by any part that shows something again
     if (settle > 0) settle -= dt;
     if (moving || settle > 0 || pending > 0) { sun.shadow.needsUpdate = true; pending--; }
   }

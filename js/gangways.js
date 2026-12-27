@@ -36,6 +36,7 @@ export function tierOpen(tier, x, z) {
 }
 
 // Openings in the inner wall of the ring levels, on aisle lines of the tier in front.
-const DOORS = { concourse: [0, lines(0, [1, 3, 5], [0, 2], [1, 3]), 2.4], boxes: [1, lines(1, [], [], [2, 5]), 2.4], skywalk: [2, lines(2, [1, 3, 5], [0, 2], [2, 5, 8]), 2.4] };
+// Concourse: every even aisle, so one at x = 0 where the stair core arrives and one above each gate to the pitch.
+const DOORS = { concourse: [0, Array.from({ length: blockCount(0) / 2 }, (_, k) => 2 * k), 2.4], boxes: [1, lines(1, [], [], [2, 5]), 2.4], skywalk: [2, lines(2, [1, 3, 5], [0, 2], [2, 5, 8]), 2.4] };
 /** Openings of a level: [{ t, width, tier, aisle }], t on ring(LEVELS[level].d[0]). */
 export function portals(level) { const [tier, list, width] = DOORS[level] || [0, [], 0]; return list.map(b => ({ t: aisleT(tier, b, LEVELS[level].d[0]), width, tier, aisle: b })); }

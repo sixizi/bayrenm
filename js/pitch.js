@@ -5,7 +5,7 @@ import * as THREE from '../vendor/three/three.module.js';
 import { rng, canvasTexture, mergeStatic, box } from './util.js';
 import { metreUV } from './materials.js';
 import { PITCH, FRONT, COLORS, DUGOUTS, ROOF, ring, ringLength, roofHeight } from './plan.js';
-import { GOAL, BOARDS, BOARD } from './ball.js';
+import { GOAL, BOARDS, BOARD, DUG, STANCHION, FLAG, TABLE, CAMERAS, SPRINKLERS, RIG } from './ball.js';
 
 const HX = PITCH.length / 2, HZ = PITCH.width / 2, FONT = "'Microsoft YaHei','PingFang SC','Noto Sans SC','Source Han Sans SC',sans-serif";
 const GRASS = { x: 55.0, z: 36.6 };                                    // natural grass ends here, artificial turf goes on
@@ -31,7 +31,7 @@ function noiseTexture(n) {
     let mean = 0, dev = 0; for (const v of f) mean += v; mean /= n * n; for (const v of f) dev += (v - mean) ** 2; dev = Math.sqrt(dev / n / n);
     for (let i = 0; i < n * n; i++) data[i * 4 + ch] = clamp(127.5 + (f[i] - mean) / dev * 46, 0, 255);
   });
-  return dataTexture(n, data);
+  return dataTexture(n, data, { aniso: 1 });
 }
 
 /** Turf seen from above, `size` metres wide: some 25,000 blades laid over each other. r = light, g = dry blade, b a = lean of the normal. */
@@ -104,7 +104,7 @@ function drawSigns(g, W) {
   const c = W / 4; g.fillStyle = '#0f4c5c'; g.fillRect(0, 0, W, W);
   g.fillStyle = '#e09f3e'; g.fillRect(0, 0, c, c); g.fillStyle = '#0f4c5c'; g.beginPath(); g.moveTo(0, c); g.lineTo(c * 0.3, c * 0.42); g.lineTo(c * 0.45, c * 0.62); g.lineTo(c * 0.68, c * 0.24); g.lineTo(c, c * 0.8); g.lineTo(c, c); g.fill();
   crestHome(g, c * 1.5, c * 0.5, c * 0.86); g.fillStyle = '#4a5661'; g.fillRect(c * 2, 0, c, c); crestAway(g, c * 2.5, c * 0.5, c * 0.86);
-  g.fillStyle = '#0c1013'; g.fillRect(c * 3, 0, c, c); text(g, '9', c * 3.27, c * 0.54, c * 0.62, '#ffb347', 'center', 800); text(g, '17', c * 3.71, c * 0.54, c * 0.52, '#5fe0c8', 'center', 800);
+  g.fillStyle = '#0c1013'; g.fillRect(c * 3, 0, c, c); text(g, '9', c * 3.23, c * 0.54, c * 0.56, '#ffb347', 'center', 800); text(g, '17', c * 3.73, c * 0.54, c * 0.40, '#5fe0c8', 'center', 800); g.fillStyle = '#5a6468'; g.fillRect(c * 3.45, c * 0.2, c * 0.025, c * 0.6);
   g.fillStyle = '#0d4452'; g.fillRect(0, c, W, c / 2); text(g, '云脊 FC', c * 2, c * 1.26, c * 0.34, '#f0b04e', 'center'); text(g, '主 队', c * 0.7, c * 1.26, c * 0.26, '#e8efe9', 'center', 500); text(g, '主 队', c * 3.3, c * 1.26, c * 0.26, '#e8efe9', 'center', 500);
   g.fillStyle = '#efeadb'; g.fillRect(0, c * 1.5, W, c / 2); text(g, '海岬联', c * 2, c * 1.76, c * 0.34, '#4a5661', 'center'); text(g, '客 队', c * 0.7, c * 1.76, c * 0.26, '#4a5661', 'center', 500); text(g, '客 队', c * 3.3, c * 1.76, c * 0.26, '#4a5661', 'center', 500);
   g.fillStyle = '#0f4c5c'; g.fillRect(0, c * 2, c * 3, c); crestHome(g, c * 0.5, c * 2.5, c * 0.72); text(g, '第四官员', c * 1.02, c * 2.52, c * 0.38, '#f5f1e4');
@@ -172,10 +172,12 @@ float wearAt(vec2 p, vec4 n) {
 // colour of the standing grass: tips turned away from the eye show their lit length, tips turned to it show the shade between
 vec3 turfAt(vec2 p, vec2 bend, vec3 toEye, vec4 n1, vec4 n2, vec4 n3, float wear) {
   float lean = -dot(bend, toEye.xz), macro = .5 * (n1.r - .5) + .42 * (n2.g - .5) + .30 * (n3.b - .5);
-  vec3 c = mix(vec3(.024, .070, .0150), vec3(.084, .163, .0360), clamp(.47 + .34 * lean + .46 * macro, 0., 1.2));
+  vec3 c = mix(vec3(.027, .069, .0165), vec3(.091, .160, .0385), clamp(.47 + .34 * lean + .46 * macro, 0., 1.2));
   c = mix(c, vec3(.112, .138, .044), clamp((n1.g - .5) * .45 + (n2.r - .5) * .40 + (n3.g - .5) * .3, 0., .32));     // drier patches
   return mix(c, vec3(.138, .118, .062) * (.75 + .5 * n3.a), wear * .72);
 }
+// clumps of 30 cm everywhere, of 25 and 6 cm near by
+float tufts(vec4 n2, vec4 n3, float close) { return 1. + (.30 - .18 * close) * (n2.a - .5) + close * (.15 * (n3.b - .5) + .34 * (n3.a - .5)); }
 const mat2 R1 = mat2(.8, .6, -.6, .8), R2 = mat2(.28, .96, -.96, .28);
 `;
 
@@ -190,34 +192,33 @@ ${TURF}
 const vec3 FRONT = vec3(${f1(FRONT.hx - FRONT.r)}, ${f1(FRONT.hz - FRONT.r)}, ${f1(FRONT.r)});`).replace('#include <color_fragment>', /* glsl */`
   vec2 p = vP.xz, gx = dFdx(p), gy = dFdy(p), w = max(sqrt(gx * gx + gy * gy), vec2(.004));
   vec3 toEye = cameraPosition - vP; float dist = length(toEye); toEye /= dist;
-  vec4 n1 = texture2D(tNoise, p * .0143), n2 = texture2D(tNoise, R1 * p * .0531), n3 = texture2D(tNoise, R2 * p * .263), n4 = texture2D(tNoise, R1 * p * 1.31);
-  vec4 b1 = texture2D(tBlade, p * .91), b2 = texture2D(tBlade, R2 * p * .57);
-  float pick = smoothstep(.42, .58, n3.r); vec4 bl = mix(b1, b2, pick);
-  vec2 lean2 = pick > .5 ? (bl.ba - .5) * mat2(.28, -.96, .96, .28) : bl.ba - .5;
-  vec3 c; float edge = min(GRASS.x - abs(p.x), GRASS.y - abs(p.y)) + (n4.b - .5) * .05;
+  // four reads, not more: at grazing angles they are what this surface costs. The bias stands in for anisotropy, which noise does not need.
+  vec4 n1 = texture2D(tNoise, p * .0143), n2 = texture2D(tNoise, R1 * p * .0531, -1.), n3 = texture2D(tNoise, R2 * p * .263, -1.), bl = texture2D(tBlade, p * .91);
+  float close = 1. - smoothstep(7., 22., dist); vec2 lean2 = bl.ba - .5;            // the small tiles end before the eye can count them
+  vec3 c; float edge = min(GRASS.x - abs(p.x), GRASS.y - abs(p.y)) + (n3.a - .5) * .05;
   if (edge > 0.) {
-    float wear = wearAt(p, vec4(n2.r, n2.g, n3.b, n4.b)); vec2 bend = bendAt(p, w, (n4.a - .5) * 2. + (n4.g - .5) * 2.);
+    float wear = wearAt(p, n3); vec2 bend = bendAt(p, w, (n3.a + n3.b - 1.) * 1.1);
     c = turfAt(p, bend, toEye, n1, n2, n3, wear);
-    c *= 1. + .34 * (n4.b - .5) + .30 * (n4.r - .5);                               // tufts the size of a hand
-    float light = bl.r * 2.; c *= mix(1., light, .8);
-    c = mix(c, vec3(.165, .155, .070) * light, smoothstep(.45, .9, bl.g) * .55);     // dry blades
-    vec2 soft = p + (vec2(n4.a, n4.b) - .5) * .022 + lean2 * .012;                 // the roller paints blades, not a line
-    float white = paintAt(soft, max(w, vec2(.012))); white *= clamp(.50 + .62 * light - .25 * (1. - n4.a), 0., 1.);
+    c *= tufts(n2, n3, close);
+    float light = mix(1., bl.r * 2., .25 + .75 * close); c *= mix(1., light, .8);
+    c = mix(c, vec3(.165, .155, .070) * light, smoothstep(.45, .9, bl.g) * .55 * close);     // dry blades
+    vec2 soft = p + lean2 * .030 + (n3.a - .5) * .012;                 // the roller paints blades, not a line
+    float white = paintAt(soft, max(w, vec2(.012))); white *= clamp(.40 + .62 * light, 0., 1.);
     c = mix(c, vec3(.74, .76, .70) * (.62 + .38 * light), white * .93);
     c *= smoothstep(0., .05, edge) * .5 + .5;
     bent = normalize(vec3(lean2.x * .8 + bend.x * .12, 1., lean2.y * .8 + bend.y * .12));
   } else {
     // artificial turf: short, even, blue-green, laid in rolls of 4 m, with rubber crumb between the fibres
     vec2 e = abs(p) - FRONT.xy; float d = (e.x > 0. && e.y > 0. ? length(e) : max(e.x, e.y)) - FRONT.z, wd = max(w.x, w.y);
-    c = vec3(.021, .062, .040) * (1. + .22 * (n2.g - .5) + .3 * (n4.b - .5)) * mix(1., bl.r * 2., .62);
+    c = vec3(.021, .062, .040) * (1. + .22 * (n2.g - .5) + .3 * close * (n3.a - .5)) * mix(1., bl.r * 2., .62 * (.25 + .75 * close));
     float roll = abs(fract(p.x / 4. + .5) - .5) * 4.; c *= 1. - .3 * cov(roll, -1., .012, w.x) + .05 * (mod(floor(p.x / 4. + .5), 2.) - .5);
     // the way out of the tunnel: a teal runner with amber edges
     float way = cov(abs(p.x), -9., 1.7, w.x) * step(p.y, 0.), rim = cov(abs(p.x), 1.52, 1.62, w.x) * step(p.y, 0.);
-    c = mix(c, vec3(.010, .052, .070) * (.8 + .4 * bl.r) * (1. + .3 * (n4.b - .5)), way); c = mix(c, vec3(.52, .24, .035) * (.8 + .4 * bl.r), rim);
+    c = mix(c, vec3(.010, .052, .070) * (.8 + .4 * bl.r) * (1. + .3 * (n3.a - .5)), way); c = mix(c, vec3(.52, .24, .035) * (.8 + .4 * bl.r), rim);
     // slot drain and the kerb at the foot of the stand
     float along = e.x > 0. && e.y > 0. ? atan(e.y, e.x) * FRONT.z : (e.x > e.y ? p.y : p.x), slot = cov(abs(fract(along / .05) - .5) * .05, -1., .012, wd);
     float drain = cov(d, -.62, -.36, wd), kerb = cov(d, -.36, 1., wd);
-    c = mix(c, vec3(.17, .175, .175) * mix(1., .12, slot * step(abs(d + .49), .095)), drain); c = mix(c, vec3(.31, .30, .285) * (.8 + .4 * n4.b), kerb);
+    c = mix(c, vec3(.17, .175, .175) * mix(1., .12, slot * step(abs(d + .49), .095)), drain); c = mix(c, vec3(.31, .30, .285) * (.8 + .4 * n3.a), kerb);
     c *= 1. - .5 * cov(d, -.64, -.62, wd); c *= smoothstep(0., .05, -edge) * .55 + .45;
     bent = normalize(vec3(lean2.x * .35, 1., lean2.y * .35) * vec3(1. - kerb, 1., 1. - kerb));
   }
@@ -244,13 +245,13 @@ ${TURF}
   float grow = (1. - smoothstep(.50, .84, distance(root, cameraPosition.xz) / (H + uPatch.w) + jit * .3)) * (1. - smoothstep(.66, .88, max(rim.x, rim.y) + jit * .1));
   grow *= step(max(abs(root.x) - GRASS.x, abs(root.y) - GRASS.y), -.02);
   vec3 toEye = normalize(cameraPosition - vec3(root.x, 0., root.y));
-  vec4 n1 = NOISE(root * .0143), n2 = NOISE(R1 * root * .0531), n3 = NOISE(R2 * root * .263), n4 = NOISE(R1 * root * 1.31);
-  float wear = wearAt(root, vec4(n2.r, n2.g, n3.b, n4.b)); vec2 bend = bendAt(root, vec2(.01), (n4.a - .5) * 2. + (n4.g - .5) * 2.);
-  float yaw = aBlade.z + aTuft.z; vec2 dir = vec2(cos(yaw), sin(yaw)); float high = uSize.x * aBlade.y * grow * (1. - .65 * wear) * (.8 + .5 * n4.b);
+  vec4 n1 = NOISE(root * .0143), n2 = NOISE(R1 * root * .0531), n3 = NOISE(R2 * root * .263);
+  float wear = wearAt(root, n3); vec2 bend = bendAt(root, vec2(.01), (n3.a + n3.b - 1.) * 1.1);
+  float yaw = aBlade.z + aTuft.z; vec2 dir = vec2(cos(yaw), sin(yaw)); float high = uSize.x * aBlade.y * grow * (1. - .65 * wear) * (.8 + .5 * n3.a);
   vec2 tip = (dir * (.25 + .75 * aBlade.w) + bend * .42) * high;
   vec3 blade = vec3(root.x, -.002, root.y) + vec3(tip.x, high, tip.y) * t + vec3(-dir.y, 0., dir.x) * aBlade.x * uSize.y * min(1., grow * 3.);
   float white = paintAt(root, vec2(.012)), tone = fract(aBlade.w * 7.31 + aTuft.w * 3.7);
-  vCol = turfAt(root, bend, toEye, n1, n2, n3, wear) * (1. + .34 * (n4.b - .5) + .30 * (n4.r - .5));
+  vCol = turfAt(root, bend, toEye, n1, n2, n3, wear) * tufts(n2, n3, 1.);
   vCol = mix(vCol, vec3(.165, .155, .070), step(.95, tone) * .45); vCol = mix(vCol, vec3(.74, .76, .70) * .85, white * step(tone, .86) * smoothstep(-.4, .5, t));
   vCol *= mix(.60, 1.65, t) * (.80 + .40 * fract(tone * 5.3));
   vec3 objectNormal = normalize(vec3(bend.x * .12 + (aBlade.x > 0. ? -dir.y : dir.y) * .3, 1., bend.y * .12 + (aBlade.x > 0. ? dir.x : -dir.x) * .3));`)
@@ -305,7 +306,7 @@ function goalNet(s) {
 function padSeat() {
   const S = [[0.33, 0.40, 0.44, 0.03], [0.335, 0.425, 0.50, 0.07], [0.29, 0.445, 0.53, 0.11], [0.12, 0.43, 0.54, 0.12], [-0.06, 0.41, 0.54, 0.12], [-0.16, 0.44, 0.55, 0.12], [-0.215, 0.54, 0.56, 0.12], [-0.25, 0.68, 0.57, 0.12], [-0.285, 0.84, 0.56, 0.11], [-0.31, 0.98, 0.50, 0.10], [-0.325, 1.06, 0.36, 0.09], [-0.335, 1.15, 0.32, 0.09], [-0.345, 1.23, 0.31, 0.08], [-0.348, 1.265, 0.26, 0.03]];
   const U = [-1, -0.92, -0.74, -0.66, -0.62, -0.3, 0, 0.3, 0.62, 0.66, 0.74, 0.92, 1, 0.8, 0, -0.8], P = [], C = [], T = [], I = [], n = U.length, col = h => { const c = new THREE.Color(h); return [c.r, c.g, c.b]; };
-  const dark = col(0x1b2326), teal = col(0x14576a), amber = col(0xc98a35);
+  const dark = col(0x1b2326), teal = col(0x10505f), amber = col(0xc98a35);
   S.forEach(([z, y, w, th], i) => { const a = S[Math.max(0, i - 1)], b = S[Math.min(S.length - 1, i + 1)], tz = b[0] - a[0], ty = b[1] - a[1], l = Math.hypot(tz, ty), nz = ty / l, ny = -tz / l;
     U.forEach((u, j) => { const front = j < 13, k = Math.abs(u), o = front ? th / 2 * Math.sqrt(1 - Math.min(1, k) ** 8) + (i > 0 && i < 10 ? 0.045 * k ** 4 * (1 - k ** 12) : 0) : -th / 2 * (1 - 0.35 * k ** 4);
       P.push(u * w / 2, y + ny * o, z + nz * o); T.push(u * w / 2, i * 0.09); C.push(...(!front || k > 0.7 || i > 11 || i < 1 ? dark : k > 0.63 ? amber : teal)); }); });
@@ -313,7 +314,6 @@ function padSeat() {
   const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(T, 2)); g.setAttribute('color', new THREE.Float32BufferAttribute(C, 3)); g.setIndex(I); g.computeVertexNormals(); return g;
 }
 
-const DUG = { back: -1.5, front: 1.3, step: 0.24, rows: [{ z: -0.88, y: 0.24 }, { z: 0.12, y: 0 }] };
 const DUG_CURVE = new THREE.CatmullRomCurve3([[0, 0, -1.5], [0, 0.7, -1.49], [0, 1.35, -1.40], [0, 1.9, -1.12], [0, 2.22, -0.62], [0, 2.36, 0.1], [0, 2.38, 0.75], [0, 2.32, 1.3]].map(p => V3(...p)), false, 'centripetal');
 
 // ---------------------------------------------------------------------------------------------------------------- builder
@@ -323,11 +323,11 @@ export function buildPitch(ctx) {
   const solid = (material, geometry, matrix) => { const g = geometry.index ? geometry.toNonIndexed() : geometry; metreUV(g); parts.push({ geometry: g, material, matrix }); };
 
   // ---- ground
-  const shared = { tNoise: { value: noiseTexture(256) }, tBlade: { value: bladeTexture(low ? 512 : 1024, low ? 0.55 : 1.1, aniso) }, uGlow: { value: new THREE.Color(0, 0, 0) } };
+  const shared = { tNoise: { value: noiseTexture(256) }, tBlade: { value: bladeTexture(low ? 512 : 1024, low ? 0.55 : 1.1, low ? 2 : high ? 8 : 4) }, uGlow: { value: new THREE.Color(0, 0, 0) } };
   const rim = 160, gp = [0, 0, 0], gi = []; for (let i = 0; i < rim; i++) { const q = ring(0.02, i / rim); gp.push(q.x, 0, q.z); gi.push(0, 1 + (i + 1) % rim, 1 + i); }
   const gg = new THREE.BufferGeometry(); gg.setAttribute('position', new THREE.Float32BufferAttribute(gp, 3)); gg.setAttribute('normal', new THREE.Float32BufferAttribute(gp.map((_, i) => (i % 3 === 1 ? 1 : 0)), 3)); gg.setIndex(gi);
   const ground = new THREE.Mesh(gg, groundMaterial(shared)); ground.receiveShadow = true; ground.name = 'turf'; group.add(ground);
-  const blades = low ? [] : high ? [bladePatch(6.8, 1.5, 100000, 0.030, 0.0042, 51, shared), bladePatch(13.6, 3.6, 130000, 0.033, 0.0068, 52, shared)] : [bladePatch(6.6, 1.5, 62000, 0.030, 0.0050, 51, shared), bladePatch(13.2, 3.6, 78000, 0.033, 0.0084, 52, shared)];
+  const blades = low ? [] : high ? [bladePatch(6.8, 1.5, 100000, 0.030, 0.0042, 51, shared), bladePatch(13.6, 3.6, 130000, 0.033, 0.0068, 52, shared)] : [bladePatch(6.2, 1.5, 44000, 0.030, 0.0056, 51, shared), bladePatch(12.8, 3.6, 60000, 0.033, 0.0092, 52, shared)];
   blades.forEach((b, i) => { b.name = 'blades' + i; group.add(b); });
 
   // ---- goals
@@ -338,8 +338,8 @@ export function buildPitch(ctx) {
       put(M.white, rod(V3(x, 0, q * zp), V3(x, yb, q * zp), GOAL.r, seg)); put(M.white, new THREE.SphereGeometry(GOAL.r, seg, 8).translate(x, yb, q * zp));
       put(M.white, rod(V3(x, 0.03, q * zp), V3(back, 0.03, q * zp), 0.025)); put(M.black, new THREE.CylinderGeometry(0.085, 0.085, 0.012, 16).translate(x, 0.004, q * zp));
       // free-standing stanchion and the cords that hold the net up and out
-      const px = s * (GOAL.x + GOAL.depth + 0.85), pz = q * (zp + 0.35), top = V3(px, 2.85, pz), corner = V3(s * (GOAL.x + GOAL.topDepth), yb - 0.07, q * zp);
-      put(M.steelDark, rod(V3(px, 0, pz), top, 0.035, 10)); put(M.steelDark, new THREE.CylinderGeometry(0.12, 0.14, 0.03, 14).translate(px, 0.015, pz)); put(M.white, rod(corner, top, 0.004, 4));
+      const px = s * STANCHION.x, pz = q * STANCHION.z, top = V3(px, STANCHION.h, pz), corner = V3(s * (GOAL.x + GOAL.topDepth), yb - 0.07, q * zp);
+      put(M.steelDark, rod(V3(px, 0, pz), top, STANCHION.r, 10)); put(M.steelDark, new THREE.CylinderGeometry(0.12, 0.14, 0.03, 14).translate(px, 0.015, pz)); put(M.white, rod(corner, top, 0.004, 4));
       colliders.wall(x, q * zp, back, q * zp, 0, yb); colliders.wall(px, pz, px + 0.02, pz, 0, 2.8);
     }
     put(M.white, rod(V3(x, yb, -zp), V3(x, yb, zp), GOAL.r, seg)); put(M.white, rod(V3(back, 0.03, -zp), V3(back, 0.03, zp), 0.025)); colliders.wall(back, -zp, back, zp, 0, yb);
@@ -353,7 +353,7 @@ export function buildPitch(ctx) {
   // ---- corner flags
   const flagPos = [], flagUV = [], flagBase = [], FW = 0.5, FH = 0.36, nu = 10, nv = 4;
   for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
-    const x = sx * HX, z = sz * HZ; put(M.white, rod(V3(x, 0, z), V3(x, 1.62, z), 0.0175, 10)); put(M.fabricAmber, new THREE.SphereGeometry(0.026, 10, 8).translate(x, 1.63, z)); put(M.black, new THREE.CylinderGeometry(0.035, 0.045, 0.05, 12).translate(x, 0.02, z));
+    const x = sx * HX, z = sz * HZ; put(M.white, rod(V3(x, 0, z), V3(x, 1.62, z), FLAG.r, 10)); put(M.fabricAmber, new THREE.SphereGeometry(0.026, 10, 8).translate(x, 1.63, z)); put(M.black, new THREE.CylinderGeometry(0.035, 0.045, 0.05, 12).translate(x, 0.02, z));
     colliders.wall(x, z, x + 0.01, z, 0, 1.6);
     for (let j = 0; j < nv; j++) for (let i = 0; i < nu; i++) for (const [a, b] of [[0, 0], [1, 0], [0, 1], [1, 0], [1, 1], [0, 1]]) { const u = (i + a) / nu, v = (j + b) / nv; flagPos.push(u * FW, 1.6 - FH + v * FH, 0); flagUV.push(u, v); flagBase.push(x, z, sx * 1.7 + sz); }
   }
@@ -362,7 +362,7 @@ export function buildPitch(ctx) {
   const uTime = { value: 0 }, flagMat = new THREE.MeshLambertMaterial({ map: signs.map, side: THREE.DoubleSide }); flagMat.name = 'flag';
   flagMat.onBeforeCompile = s => { s.uniforms.uTime = uTime;
     s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute vec3 aBase; uniform float uTime;').replace('#include <beginnormal_vertex>', /* glsl */`
-  float k = position.x / ${f1(FW)}, ph = uTime * 5.2 - k * 5.5 + aBase.z, gust = .62 + .38 * sin(uTime * .7 + aBase.z), yaw = .55 + .35 * sin(uTime * .43 + aBase.z * .5), droop = (1. - gust) * .8 + .12;
+  float k = position.x / ${f1(FW)}, ph = uTime * 5.2 - k * 5.5 + aBase.z, gust = .74 + .26 * sin(uTime * .7 + aBase.z), yaw = .55 + .35 * sin(uTime * .43 + aBase.z * .5), droop = (1. - gust) * .8 + .06;
   float swing = .075 * k * sin(ph + position.y * 3.), slope = .075 * (sin(ph + position.y * 3.) - 5.5 * k * cos(ph + position.y * 3.)) / ${f1(FW)}; vec2 dir = vec2(cos(yaw), sin(yaw));
   vec3 cloth = vec3(aBase.x, position.y - droop * k * k * .22, aBase.y) + vec3(dir.x, 0., dir.y) * position.x * (1. - .18 * droop * k) + vec3(-dir.y, 0., dir.x) * swing;
   vec3 objectNormal = normalize(vec3(-dir.y, .15, dir.x) - vec3(dir.x, 0., dir.y) * slope);`).replace('#include <begin_vertex>', 'vec3 transformed = cloth;'); };
@@ -417,12 +417,12 @@ export function buildPitch(ctx) {
   });
 
   // ---- the fourth official, between tunnel and home dugout
-  { const at = placed(6.7, 0, -38.9); solid(M.white, box(2, 0.04, 0.62, 0, 0.72, 0), at); solid(M.fabricTeal, box(1.94, 0.66, 0.03, 0, 0.05, 0.26), at); put(signs, signUV(new THREE.PlaneGeometry(1.9, 0.633).translate(0, 0.385, 0.2765), 'table'), at);
+  { const at = placed(TABLE.x, 0, TABLE.z); solid(M.white, box(2, 0.04, 0.62, 0, 0.72, 0), at); solid(M.fabricTeal, box(1.94, 0.66, 0.03, 0, 0.05, 0.26), at); put(signs, signUV(new THREE.PlaneGeometry(1.9, 0.633).translate(0, 0.385, 0.2765), 'table'), at);
     for (const s of [-1, 1]) solid(M.steelDark, box(0.04, 0.72, 0.5, s * 0.94, 0, 0), at);
     solid(M.black, box(0.56, 0.36, 0.03, -0.5, 0.84, 0.05), at); solid(M.black, box(0.2, 0.09, 0.16, -0.5, 0.76, 0.05), at); put(signs, signUV(new THREE.PlaneGeometry(0.52, 0.32).rotateY(Math.PI).translate(-0.5, 1.02, 0.034), 'monitor'), at);
     const lean = new THREE.Matrix4().makeRotationX(-0.22).setPosition(1.42, 0.03, 0.2).premultiply(at); solid(M.black, new THREE.BoxGeometry(0.62, 0.44, 0.05).translate(0, 0.3, 0), lean); put(signs, signUV(new THREE.PlaneGeometry(0.56, 0.36).translate(0, 0.3, 0.027), 'sub'), lean); put(M.steelPainted, rod(V3(0, -0.02, 0), V3(0, 0.1, 0), 0.02), lean);
-    for (const x of [-0.5, 0.45]) { seats.push(placed(6.7 + x, 0, -39.5)); solid(M.steelDark, box(0.36, 0.34, 0.36, x, 0, -0.62), at); }
-    colliders.wall(5.7, -38.6, 7.7, -38.6, 0, 0.9); colliders.wall(5.7, -39.2, 7.7, -39.2, 0, 0.9); colliders.wall(5.7, -39.2, 5.7, -38.6, 0, 0.9); colliders.wall(7.7, -39.2, 7.7, -38.6, 0, 0.9); }
+    for (const x of [-0.5, 0.45]) { seats.push(placed(TABLE.x + x, 0, TABLE.z - 0.6)); solid(M.steelDark, box(0.36, 0.34, 0.36, x, 0, -0.62), at); }
+    const x0 = TABLE.x - 1, x1 = TABLE.x + 1, z0 = TABLE.z - 0.3, z1 = TABLE.z + 0.3; colliders.wall(x0, z1, x1, z1, 0, 0.9); colliders.wall(x0, z0, x1, z0, 0, 0.9); colliders.wall(x0, z0, x0, z1, 0, 0.9); colliders.wall(x1, z0, x1, z1, 0, 0.9); }
 
   // ---- cameras: head on a pedestal, long lens; two beside each goal, two on the touch line
   const camera = (x, z, yaw) => { const at = placed(x, 0, z, yaw), b = (m, w, h, d, px, py, pz) => solid(m, box(w, h, d, px, py, pz), at);
@@ -432,18 +432,18 @@ export function buildPitch(ctx) {
     b(M.black, 0.24, 0.16, 0.14, 0, 1.68, -0.18); put(M.black, rod(V3(0.08, 1.4, -0.3), V3(0.24, 1.18, -0.78), 0.014), at); put(M.fabricAmber, rod(V3(0.2, 1.235, -0.66), V3(0.245, 1.173, -0.795), 0.02), at); b(M.fabricAmber, 0.03, 0.02, 0.05, 0, 1.655, 0.02);
     b(M.fabricTeal, 0.36, 0.05, 0.36, 0.15, 0.6, -0.95); put(M.steelDark, rod(V3(0.15, 0, -0.95), V3(0.15, 0.6, -0.95), 0.03), at); put(M.black, new THREE.CylinderGeometry(0.2, 0.22, 0.03, 16).translate(0.15, 0.015, -0.95), at);
     colliders.block(x - 0.35, x + 0.35, 0, 1.5, z - 0.35, z + 0.35); };
-  for (const s of [-1, 1]) { camera(s * 58.7, 9.5, -s * Math.PI / 2 + s * 0.12); camera(s * 58.7, -9.5, -s * Math.PI / 2 - s * 0.12); camera(s * 33, -39.9, -s * 0.2); }
+  for (const c of CAMERAS) camera(c.x, c.z, c.yaw);
 
   // ---- sprinklers at the edge of the grass, lids of the pop-up ones within
-  for (const sx of [-1, 1]) for (const [x, z] of [[17, 36.2], [40, 36.2], [17, -36.2], [40, -36.2], [54.7, 17], [54.7, -17]]) { const at = placed(sx * x, 0, z, Math.atan2(-sx * x, -z)); put(M.steelDark, new THREE.CylinderGeometry(0.05, 0.06, 0.16, 12).translate(0, 0.08, 0), at); put(M.black, new THREE.CylinderGeometry(0.035, 0.035, 0.07, 10).translate(0, 0.19, 0), at); put(M.fabricAmber, rod(V3(0, 0.2, 0), V3(0, 0.23, 0.1), 0.011, 6), at); }
+  for (const [x, z] of SPRINKLERS) { const at = placed(x, 0, z, Math.atan2(-x, -z)); put(M.steelDark, new THREE.CylinderGeometry(0.05, 0.06, 0.16, 12).translate(0, 0.08, 0), at); put(M.black, new THREE.CylinderGeometry(0.035, 0.035, 0.07, 10).translate(0, 0.19, 0), at); put(M.fabricAmber, rod(V3(0, 0.2, 0), V3(0, 0.23, 0.1), 0.011, 6), at); }
   for (const x of [-35, -12, 12, 35]) for (const z of [-17, 17]) put(M.black, new THREE.CylinderGeometry(0.05, 0.075, 0.012, 14).translate(x, 0.005, z), null);
 
   // ---- grow lights for the turf, folded and parked behind the boards, one at each end
-  for (const s of [-1, 1]) { const at = placed(s * 59.15, 0, s * 21, Math.PI / 2), L = 9;
+  for (const s of [-1, 1]) { const at = placed(s * RIG.x, 0, s * RIG.z, Math.PI / 2), L = RIG.length;
     for (const x of [-L / 2 + 0.4, 0, L / 2 - 0.4]) { for (const z of [-0.45, 0.45]) { put(M.black, new THREE.CylinderGeometry(0.16, 0.16, 0.1, 16).rotateZ(Math.PI / 2).rotateY(Math.PI / 2).translate(x, 0.16, z), at); solid(M.steelPainted, box(0.05, 1.1, 0.05, x, 0.2, z), at); } solid(M.steelPainted, box(0.05, 0.05, 0.95, x, 0.3, 0), at); solid(M.steelPainted, box(0.05, 0.05, 0.95, x, 1.28, 0), at); }
     for (const z of [-0.45, 0.45]) for (const y of [0.62, 1.1]) { solid(M.steelPainted, box(L, 0.05, 0.05, 0, y, z), at); }
     for (let i = 0; i < 12; i++) for (const y of [0.68, 1.16]) { const x = -L / 2 + 0.55 + i * (L - 1.1) / 11; put(M.steelPainted, new THREE.CylinderGeometry(0.07, 0.2, 0.17, 14, 1, true).translate(x, y, 0), at); put(M.white, new THREE.CylinderGeometry(0.035, 0.045, 0.2, 8).translate(x, y - 0.03, 0), at); solid(M.steelDark, box(0.1, 0.09, 0.8, x, y + 0.07, 0), at); }
-    const x0 = Math.min(s * 58.55, s * 59.75), x1 = Math.max(s * 58.55, s * 59.75), zc = s * 21; colliders.wall(x0, zc - L / 2, x1, zc - L / 2, 0, 1.4); colliders.wall(x0, zc + L / 2, x1, zc + L / 2, 0, 1.4); colliders.wall(x0, zc - L / 2, x0, zc + L / 2, 0, 1.4); colliders.wall(x1, zc - L / 2, x1, zc + L / 2, 0, 1.4); }
+    const x0 = s * RIG.x - RIG.half, x1 = s * RIG.x + RIG.half, zc = s * RIG.z; colliders.wall(x0, zc - L / 2, x1, zc - L / 2, 0, 1.4); colliders.wall(x0, zc + L / 2, x1, zc + L / 2, 0, 1.4); colliders.wall(x0, zc - L / 2, x0, zc + L / 2, 0, 1.4); colliders.wall(x1, zc - L / 2, x1, zc + L / 2, 0, 1.4); }
 
   // ---- video screens under the roof behind the goals: above every line of sight from the last row, below the underside of the roof
   const SW = 22, SH = 8.25, SX = 67.5, SY = 49.2, lean = 0.14, faces = [];
@@ -468,11 +468,12 @@ export function buildPitch(ctx) {
   colliders.floor(Array.from({ length: 80 }, (_, i) => { const q = ring(0, i / 80); return [q.x, q.z]; }), 0);
 
   // ---- every frame
-  const NEWS = ['云脊竞技场欢迎您', '晨光能源 · 点亮今晚', '北坡咖啡 · 主环廊 12 号门', '远帆航运 · 祝比赛精彩', '请勿进入比赛场地 …… 今天例外']; let shown = '';
+  const NEWS = ['云脊竞技场欢迎您', '晨光能源 · 点亮今晚', '北坡咖啡 · 主环廊有售', '远帆航运 · 祝比赛精彩', '请勿进入比赛场地 …… 今天例外']; let shown = '';
   function scoreboard(st) {
     const t = Math.max(0, Math.floor(st.time)), run = Math.min(t, 5400), goal = st.goalAt !== undefined && st.time - st.goalAt < 6, blink = goal && Math.floor(st.time * 3) % 2 === 0, score = st.score || [0, 0];
-    const s = { score, goal, blink, half: run < 2700 ? '上半场' : run < 5400 ? '下半场' : '全场结束', clock: `${String(Math.floor(run / 60)).padStart(2, '0')}:${String(run % 60).padStart(2, '0')}`, news: NEWS[Math.floor(t / 9) % NEWS.length] }, key = JSON.stringify(s);
-    if (key !== shown) { shown = key; drawScore(pen, cw, ch, s); screenMap.needsUpdate = true; }
+    const key = `${t} ${goal} ${blink} ${score}`; if (key === shown) return; shown = key;
+    const s = { score, goal, blink, half: run < 2700 ? '上半场' : run < 5400 ? '下半场' : '全场结束', clock: `${String(Math.floor(run / 60)).padStart(2, '0')}:${String(run % 60).padStart(2, '0')}`, news: NEWS[Math.floor(t / 9) % NEWS.length] };
+    drawScore(pen, cw, ch, s); screenMap.needsUpdate = true;
   }
   const look = { day: [1.15, 0, 1.05], dusk: [0.95, 0.25, 0.85], night: [0.8, 0.5, 0.72] };
   function update(dt, st = state) {

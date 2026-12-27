@@ -1,0 +1,125 @@
+// End-to-end test of the assembled stadium in a real Chrome, driven over the DevTools protocol: real keys, mouse, touch, real time.
+// Needs tests/serve.py running (strict policy, subfolder). From WSL use the Node of Windows, so that Chrome is within reach:
+//   python3 tests/serve.py 8812 &      node.exe tests/e2e.mjs <scenario>...      (no name: all but profile, two at a time; fps and profile run alone)
+// Environment (from WSL list them in WSLENV): OUT folder for pictures, PORT 8812, SITE to test a published copy (its full address), Q=low|medium|high for fps,
+// LUID=<high>,<low> to choose the GPU of a laptop with two: HKLM\SOFTWARE\Microsoft\DirectX lists AdapterLuid (one number: high * 2^32 + low).
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const PORT = process.env.PORT || 8812, URL0 = process.env.SITE || `http://localhost:${PORT}/arena/`, OUT = process.env.OUT || path.join(os.tmpdir(), 'cloudridge-e2e'), sleep = ms => new Promise(r => setTimeout(r, ms));
+const CHROME = [process.env.CHROME, 'C:/Program Files/Google/Chrome/Application/chrome.exe', '/usr/bin/google-chrome', '/usr/bin/chromium'].find(p => p && fs.existsSync(p));
+fs.mkdirSync(OUT, { recursive: true });
+
+/** A browser of its own with one page. Everything it starts is stopped by close(). */
+async function browser({ width = 1280, height = 720, mobile = false, free = false } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cloudridge-e2e-')), gpu = process.env.LUID ? [`--use-adapter-luid=${process.env.LUID}`] : [];
+  const proc = spawn(CHROME, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${dir}`, '--no-first-run', '--hide-scrollbars', `--window-size=${width},${height}`, '--autoplay-policy=user-gesture-required', ...gpu, ...(free ? ['--disable-frame-rate-limit', '--disable-gpu-vsync'] : []), 'about:blank'], { stdio: 'ignore' });
+  const file = path.join(dir, 'DevToolsActivePort'); let port; for (let i = 0; i < 100 && !port; i++) { await sleep(100); try { port = fs.readFileSync(file, 'utf8').split('\n')[0]; } catch { /* not yet */ } }
+  const target = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find(t => t.type === 'page'), ws = new WebSocket(target.webSocketDebuggerUrl); await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; });
+  let id = 0; const open = new Map(), problems = [], logs = [], downloads = [];
+  const send = (method, params = {}) => new Promise((r, j) => { open.set(++id, [r, j, method]); ws.send(JSON.stringify({ id, method, params })); });
+  ws.onmessage = m => { const d = JSON.parse(m.data); if (d.id) { const [r, j, n] = open.get(d.id); open.delete(d.id); d.error ? j(new Error(n + ': ' + d.error.message)) : r(d.result); return; }
+    if (d.method === 'Runtime.consoleAPICalled') { const t = d.params.args.map(a => a.value ?? a.description ?? '').join(' '); logs.push(t); if (['error', 'warning', 'assert'].includes(d.params.type)) problems.push(d.params.type + ': ' + t); }
+    if (d.method === 'Runtime.exceptionThrown') problems.push('exception: ' + (d.params.exceptionDetails.exception?.description || d.params.exceptionDetails.text));
+    if (d.method === 'Log.entryAdded' && ['error', 'warning'].includes(d.params.entry.level)) problems.push(`${d.params.entry.source}: ${d.params.entry.text}`);
+    if (d.method === 'Browser.downloadWillBegin') downloads.push(d.params.suggestedFilename); };
+  for (const d of ['Page', 'Runtime', 'Log']) await send(d + '.enable');
+  await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: mobile ? 2 : 1, mobile }); if (mobile) await send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+  await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: dir, eventsEnabled: true }).catch(() => {});
+  const page = {
+    send, problems, logs, downloads, dir,
+    async eval(code) { const r = await send('Runtime.evaluate', { expression: code, awaitPromise: true, returnByValue: true, userGesture: false }); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text); return r.result.value; },
+    async go(q = '') { await send('Page.navigate', { url: URL0 + q }); await page.until('!!globalThis.__arena', 15000, 'the page starts'); },
+    async until(code, ms = 8000, what = code) { const t = Date.now(); while (Date.now() - t < ms) { if (await page.eval(code).catch(() => false)) return Date.now() - t; await sleep(60); } throw new Error(`waited ${ms} ms in vain: ${what}`); },
+    ready: (ms = 45000) => page.until(`__arena.world && __arena.ui.screen === 'hud'`, ms, 'the stadium is open'),
+    async key(code, hold = 40) { const text = { Space: ' ', Enter: '\r' }[code], k = { key: code.replace(/^Key/, '').toLowerCase(), code, windowsVirtualKeyCode: { Escape: 27, Space: 32, Enter: 13, Tab: 9, ShiftLeft: 16 }[code] || code.charCodeAt(3), text }; if (code.length > 4) k.key = { Space: ' ', ShiftLeft: 'Shift' }[code] || code; await send('Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', ...k }); await sleep(hold); await send('Input.dispatchKeyEvent', { type: 'keyUp', ...k, text: undefined }); },
+    async down(code) { await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: code, code, windowsVirtualKeyCode: code === 'ShiftLeft' ? 16 : code.charCodeAt(3) }); }, async up(code) { await send('Input.dispatchKeyEvent', { type: 'keyUp', key: code, code, windowsVirtualKeyCode: code === 'ShiftLeft' ? 16 : code.charCodeAt(3) }); },
+    async mouse(type, x, y, extra = {}) { await send('Input.dispatchMouseEvent', { type, x, y, button: type === 'mouseMoved' && !extra.buttons ? 'none' : 'left', clickCount: type === 'mouseMoved' ? 0 : 1, ...extra }); },
+    async spot(sel) { const p = await page.eval(`(() => { const e = typeof ${JSON.stringify(sel)} === 'string' && [...document.querySelectorAll(${JSON.stringify(sel.split('::')[0])})].filter(e => e.getClientRects().length && e.textContent.includes(${JSON.stringify(sel.split('::')[1] || '')}))[0]; if (!e) return null; const b = e.getBoundingClientRect(), x = b.x + b.width / 2, y = b.y + b.height / 2, t = document.elementFromPoint(x, y); return { x, y, w: b.width, h: b.height, top: t === e || e.contains(t) }; })()`); if (!p) throw new Error('nothing to click: ' + sel); if (!p.top) throw new Error('covered by something else: ' + sel); return p; },
+    async click(sel) { const p = await page.spot(sel); await page.mouse('mouseMoved', p.x, p.y); await page.mouse('mousePressed', p.x, p.y); await page.mouse('mouseReleased', p.x, p.y); },
+    async touch(type, points) { await send('Input.dispatchTouchEvent', { type, touchPoints: points.map(([x, y, i = 0]) => ({ x, y, id: i })) }); }, async tap(sel) { const p = await page.spot(sel); await page.touch('touchStart', [[p.x, p.y]]); await page.touch('touchEnd', []); },
+    async shot(name) { const r = await send('Page.captureScreenshot', { format: 'png' }); fs.writeFileSync(path.join(OUT, name + '.png'), Buffer.from(r.data, 'base64')); },
+    where: () => page.eval('({ x: __arena.walker.x, y: __arena.walker.y, z: __arena.walker.z, yaw: __arena.walker.yaw, pitch: __arena.walker.pitch, zone: __arena.world.state.zone, screen: __arena.ui.screen })'),
+    async close() { await send('Browser.close').catch(() => {}); try { ws.close(); } catch { /* closed */ } await Promise.race([new Promise(r => proc.once('exit', r)), sleep(4000)]); if (proc.exitCode === null) proc.kill(); for (let i = 0; i < 10; i++) { try { fs.rmSync(dir, { recursive: true, force: true }); break; } catch { await sleep(300); } } },
+  };
+  return page;
+}
+
+/** In the page: ms for one more frame of the scene with all effects. Several frames are drawn in one go and the GPU is waited for once, so that
+ *  neither the browser's own compositing nor the waiting is counted. */
+const COST = `globalThis.__cost = async (rounds = 7, n = 6) => { const A = __arena, gl = A.renderer.getContext(), px = new Uint8Array(4), wait = () => gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px), t = [], c = []; A.renderer.info.autoReset = false;
+  for (let k = 0; k < rounds; k++) { await new Promise(requestAnimationFrame); A.post.render(0.016); wait(); const a = performance.now(); for (let i = 0; i < n; i++) A.post.render(0.016); const b = performance.now(); wait(); t.push((performance.now() - a) / n); c.push((b - a) / n); } t.sort((a, b) => a - b); c.sort((a, b) => a - b); return { all: t[t.length >> 1], worst: t.at(-1), cpu: c[c.length >> 1] }; }; 1`;
+const far = (a, b) => Math.hypot(a.x - b.x, a.z - b.z), HUD = `document.querySelector('.cr-zone')?.textContent`;
+const SCENARIOS = {
+  /** From the title through everything a visitor with a mouse can do. */
+  async flow(p, ok) {
+    await p.go(); await sleep(900); await p.shot('flow-1-title'); await p.click('.cr-start::进入球场'); await sleep(350); await p.shot('flow-2-loading'); const t = await p.ready(); ok(t < 12000, `opens after the click in ${t} ms`); await sleep(500);
+    ok(!(await p.eval('__arena.world.failed.length')), 'every part was built'); const a = await p.where(); await p.shot('flow-3-open');
+    await p.key('KeyW', 2000); const b = await p.where(); ok(far(a, b) > 2 && far(a, b) < 4, `W for 2 s walks ${far(a, b).toFixed(2)} m`); await p.down('ShiftLeft'); await p.key('KeyW', 1500); await p.up('ShiftLeft'); const c = await p.where(); ok(far(b, c) > 4.5, `with Shift it is ${far(b, c).toFixed(2)} m in 1.5 s`);
+    const locked = await p.eval('!!document.pointerLockElement'); await p.mouse('mouseMoved', 640, 360); if (!locked) await p.mouse('mousePressed', 640, 360); for (let i = 1; i <= 10; i++) { await p.mouse('mouseMoved', 640 + i * 20, 360 - i * 4, locked ? {} : { buttons: 1 }); await sleep(16); } if (!locked) await p.mouse('mouseReleased', 840, 320); await sleep(80); const d = await p.where(); ok(Math.abs(d.yaw - c.yaw) > 0.15 && d.pitch > 0.03, `the mouse turns the view (${locked ? 'locked' : 'dragging'}: ${(d.yaw - c.yaw).toFixed(2)}, ${d.pitch.toFixed(2)} rad)`);
+    await p.key('KeyM'); await sleep(400); ok((await p.where()).screen === 'map', 'M opens the plan'); await p.shot('flow-4-map'); await p.key('KeyW', 500); ok(far(d, await p.where()) < 0.3, 'nobody walks while the plan is open'); await p.click('.cr-stop::主队更衣室'); await sleep(1700); const e = await p.where(); ok(e.zone === 'home' && e.screen === 'hud', `the plan takes the visitor to the dressing room (${e.zone})`);
+    await p.key('KeyT'); await sleep(1700); ok(await p.eval(`!document.querySelector('.cr-tour').hidden`), 'T starts the tour'); await p.shot('flow-5-tour'); const names = []; for (let i = 0; i < 7; i++) { await p.key('KeyN'); await sleep(1500); names.push(await p.eval(`document.querySelector('.cr-tour h2').textContent + '/' + (__arena.world.zone?.name || '-')`)); } ok(new Set(names).size === 7, `N goes round all stops: ${names.join(', ')}`); await p.key('KeyT'); await sleep(100); ok(await p.eval(`document.querySelector('.cr-tour').hidden`), 'T ends the tour');
+    await p.key('Escape'); await sleep(400); ok((await p.where()).screen === 'pause', 'Esc pauses'); await p.shot('flow-6-pause'); await p.click('.cr-item::设置'); await sleep(400); await p.shot('flow-7-settings'); await p.click('.cr-settings label::夜场'); const c1 = await p.until(`__arena.world.state.mode === 'night' && !document.querySelector('.cr-fade.is-on')`, 15000, 'the curtain rises again'); await sleep(500); ok(true, `the settings change the time of day, in ${c1} ms`); const tex = await p.eval('__arena.renderer.info.memory.textures'), geo = await p.eval('__arena.renderer.info.memory.geometries');
+    await p.click('.cr-settings label::流畅'); await sleep(300); await p.ready(); await sleep(700); ok(await p.eval(`__arena.settings.quality === 'low' && !__arena.world.failed.length`), 'the quality changes and the stadium is built again'); await p.shot('flow-8-low'); await p.key('Escape'); await sleep(300); await p.click('.cr-item::设置'); await sleep(200); await p.click('.cr-settings label::均衡'); await sleep(300); await p.ready(); await sleep(1500); const tex2 = await p.eval('__arena.renderer.info.memory.textures'), geo2 = await p.eval('__arena.renderer.info.memory.geometries'); ok(tex2 <= tex + 8 && geo2 <= geo + 40, `building again leaks nothing (textures ${tex} -> ${tex2}, geometries ${geo} -> ${geo2})`);
+    await p.key('KeyH'); await sleep(200); await p.shot('flow-9-nohud'); ok(await p.eval(`document.querySelector('.cr-ui').classList.contains('no-hud')`), 'H hides the HUD'); await p.key('KeyH'); await p.key('KeyP'); await sleep(400); await p.shot('flow-10-photo'); await p.key('Space'); /* Chrome encodes when it is idle; a headless one may leave even a finished file under the name .crdownload */ const photo = () => { const f = fs.readdirSync(p.dir).find(n => /\.png(\.crdownload)?$/.test(n)), b = f && fs.readFileSync(path.join(p.dir, f)); return b?.length > 100 && b.subarray(-8, -4).toString() === 'IEND' ? b : null; }; let png = null; for (let i = 0; i < 60 && !(png = photo()); i++) await sleep(200);
+    ok(p.downloads.length === 1 && p.downloads[0].endsWith('.png'), `the photo is saved (${p.downloads.join() || 'none'})`); await p.shot('flow-11-saved');
+    ok(png && png.subarray(1, 4).toString() === 'PNG' && png.readUInt32BE(16) >= 1280 * 0.6 && png.length > 200000, `the photo is a complete picture (${png ? png.readUInt32BE(16) + ' x ' + png.readUInt32BE(20) + ', ' + png.length + ' bytes' : 'no file'})`); if (png) fs.writeFileSync(path.join(OUT, 'flow-12-the-photo.png'), png);
+  },
+  /** Ball, goal, score, sound start, net. */
+  async football(p, ok) {
+    await p.go('?at=36,0,0,1.5708&crowd=0.8'); await p.ready(); await sleep(600); await p.eval('__arena.world.parts.ball.place(37.1, 0)'); await sleep(400); ok(await p.eval(`!document.querySelector('.cr-prompt').hidden`), 'the hint to shoot appears at the ball'); await p.shot('football-1-ready'); await p.key('KeyF'); await sleep(350); await p.shot('football-2-flight'); await sleep(1300); const s = await p.eval('__arena.world.state.score'); ok(s && s[0] === 1 && s[1] === 0, `a shot from 15 m is a goal, score ${s}`); await p.shot('football-3-goal'); await p.until('Math.hypot(__arena.world.parts.ball.ball.p[0], __arena.world.parts.ball.ball.p[2]) < 0.5', 15000, 'the ball returns to the centre'); ok(true, 'the ball returns to the centre spot');
+    await p.eval('__arena.goTo({ x: 0, y: 0, z: 3, yaw: Math.PI })'); await p.key('KeyW', 2600); await sleep(300); const b = await p.eval('__arena.world.parts.ball.ball.p[2]'); ok(b < -0.6, `walking into the ball dribbles it (z ${b.toFixed(2)})`);
+  },
+  /** All lifts from the players' level, by key and panel. */
+  async lifts(p, ok) {
+    await p.go('?at=home'); await p.ready(); const all = await p.eval('__arena.world.parts.inside.lifts.map(l => ({ id: l.id, name: l.name, x: l.x, y: l.y, z: l.z, yaw: l.yaw, to: l.to }))');
+    for (const car of new Set(all.map(l => l.id.split('-')[0]))) { const ls = all.filter(l => l.id.startsWith(car + '-')); let at = ls[0]; await p.eval(`__arena.goTo(${JSON.stringify(at)})`); await sleep(250);
+      for (const to of [...ls.slice(1), ls[0]]) { await p.key('KeyE'); await sleep(200); if ((await p.where()).screen !== 'lift') { ok(false, `${at.id}: E opens the panel`); break; } if (car === 'west' && to === ls[1]) await p.shot('lifts-panel'); await p.click(`.cr-floors button::${to.name}`); await sleep(1500); const w = await p.where(); ok(Math.abs(w.y - to.y) < 0.05 && far(w, to) < 0.4 && w.screen === 'hud', `${at.id} -> ${to.id} (${w.zone}, y ${w.y.toFixed(2)})`); at = to; } }
+  },
+  /** On foot, by keys only: pitch - tunnel - corridor - lobby - stairs up. */
+  async onfoot(p, ok) {
+    await p.go('?at=1.6,0,-36,3.14159'); await p.ready(); const aim = async (x, z) => p.eval(`(() => { const w = __arena.walker; w.yaw = Math.atan2(${x} - w.x, ${z} - w.z); w.pitch = 0; })()`), seen = [];
+    const walk = async (x, z, ms = 12000) => { await p.down('ShiftLeft'); await aim(x, z); await p.down('KeyW'); const t = Date.now(); let w; do { await sleep(40); w = await p.where(); if (w.zone && seen.at(-1) !== w.zone) seen.push(w.zone); await aim(x, z); } while (Math.hypot(w.x - x, w.z - z) > 0.7 && Date.now() - t < ms); await p.up('KeyW'); await p.up('ShiftLeft'); await sleep(120); return Math.hypot(w.x - x, w.z - z) <= 0.9; };
+    for (const [n, x, z] of [['into the tunnel', 1.6, -48], ['to the corridor', 1.6, -68], ['to the home door', 16, -68], ['into the dressing room', 16, -73], ['back out', 16, -68], ['back to the tunnel end', 1.6, -68], ['through the lobby', 1.6, -84], ['to the stair hall', -4, -87.8]]) if (!ok(await walk(x, z), n + ` (${JSON.stringify(await p.where()).slice(0, 90)})`)) break; await p.shot('onfoot-hall'); ok(['tunnel', 'corridor', 'home', 'lobby', 'core'].every(z => seen.includes(z)), 'zones on the way: ' + seen.join(' > '));
+  },
+  /** A phone, upright and across. */
+  async touch(p, ok) {
+    await p.go(); await sleep(900); await p.shot('touch-1-title'); await p.tap('.cr-start::进入球场'); await sleep(300); await p.ready(60000); await sleep(500); await p.shot('touch-2-open'); const a = await p.where(), size = await p.eval('[innerWidth, innerHeight]'), [w, h] = size, L = [w * 0.18, h * 0.75, 1];
+    await p.touch('touchStart', [L]); for (let i = 1; i <= 6; i++) { await p.touch('touchMove', [[L[0], L[1] - i * 8, 1]]); await sleep(30); } await sleep(1500); await p.shot('touch-3-stick'); const b = await p.where(); ok(far(a, b) > 1.2, `the stick walks ${far(a, b).toFixed(2)} m`); await p.touch('touchEnd', []); await sleep(500); const c = await p.where(); await sleep(400); ok(far(c, await p.where()) < 0.05, 'letting go stops');
+    const R = [w * 0.75, h * 0.5, 2]; await p.touch('touchStart', [R]); for (let i = 1; i <= 8; i++) { await p.touch('touchMove', [[R[0] - i * 12, R[1], 2]]); await sleep(20); } await p.touch('touchEnd', []); await sleep(100); const d = await p.where(); await sleep(500); ok(Math.abs(d.yaw - c.yaw) > 0.2, `dragging on the right turns ${(d.yaw - c.yaw).toFixed(2)} rad`);
+    await p.tap('.cr-corner button'); await sleep(600); await p.shot('touch-4-map'); ok((await p.where()).screen === 'map', 'the plan opens'); await p.tap('.cr-stop::新闻发布厅'); await sleep(1700); ok((await p.where()).zone === 'press', 'a tap on the list travels'); await p.shot('touch-5-press'); await p.tap('.cr-corner button:last-child'); await sleep(500); await p.shot('touch-6-pause');
+    await p.eval('__arena.ui.closeAll(); __arena.goTo({ x: 0, y: 0, z: 1.2, yaw: Math.PI }); __arena.world.parts.ball.place(0, 0)'); await sleep(400); const s = await p.eval('__arena.world.parts.ball.ball.p.slice()'); for (let i = 0; i <= 6; i++) { await p.touch(i ? 'touchMove' : 'touchStart', [[R[0] - i, R[1] - i * 3, 3]]); await sleep(15); } await p.touch('touchEnd', []); await p.tap('.cr-prompt'); await sleep(500); const e = await p.eval('__arena.world.parts.ball.ball.p.slice()'); ok(Math.hypot(e[0] - s[0], e[2] - s[2]) > 2, 'a tap on the hint shoots, even right after a swipe');
+  },
+  /** Frame times at every stop at 1280x720: the time the GPU needs, with the frame limit off. Run it alone. */
+  async fps(p, ok) {
+    const Q = process.env.Q || 'medium'; await p.go(`?at=centre&q=${Q}&crowd=0.8&fixed=1`); await p.ready(60000); await sleep(1500); console.log('   GPU: ' + await p.eval(`(() => { const g = __arena.renderer.getContext(), e = g.getExtension('WEBGL_debug_renderer_info'); return g.getParameter(e ? e.UNMASKED_RENDERER_WEBGL : g.RENDERER); })()`));
+    const places = { ...Object.fromEntries((await p.eval(`import('./js/plan.js').then(m => m.STOPS)`)).map(s => [s.id, s])), corridor: { x: 20, y: 0, z: -68, yaw: -1.57 }, lobby: { x: 0, y: 0, z: -72, yaw: 3.14 }, concourse2: { x: 40, y: 10.34, z: 62, yaw: 1.2 }, skywalk: { x: 0, y: 42.3, z: 98, yaw: 3.14 }, forecourt: { x: 0, y: 0, z: 165, yaw: 3.14 }, corner: { x: 50, y: 0, z: 32, yaw: -2.1 } };
+    await p.eval(COST); let worst = 0; for (const [n, at] of Object.entries(places)) { await p.eval(`__arena.goTo(${JSON.stringify(at)})`); await sleep(700); const r = await p.eval(`(async () => { const c = await __cost(), A = __arena; await new Promise(requestAnimationFrame); await new Promise(requestAnimationFrame); return { ...c, calls: A.renderer.info.render.calls, tri: A.renderer.info.render.triangles, zone: A.world.state.zone }; })()`);
+      worst = Math.max(worst, r.all); console.log(`   ${n.padEnd(11)} ${r.all.toFixed(1).padStart(5)} ms a frame (${(1000 / r.all).toFixed(0).padStart(3)} fps; worst ${r.worst.toFixed(1)}, script ${r.cpu.toFixed(1)})  calls ${String(r.calls).padStart(3)}  triangles ${(r.tri / 1e3).toFixed(0).padStart(5)}k  ${r.zone || '-'}`); ok(r.calls <= 250 && r.tri <= 1.5e6, `${n} is inside the budget of the design (250 calls, 1.5 M triangles)`, true); }
+    ok(worst < 25, `time for 40 fps everywhere (slowest ${worst.toFixed(1)} ms)`);
+  },
+  /** What costs the time: the frame without one part or one effect at a time. PLACES=centre,box,... */
+  async profile(p) {
+    const Q = process.env.Q || 'medium'; await p.go(`?at=centre&q=${Q}&crowd=0.8&fixed=1`); await p.ready(60000); await sleep(1500);
+    await p.eval(COST); const cost = async () => (await p.eval('__cost(5)')).all;
+    for (const at of (process.env.PLACES || 'centre,box,top,concourse').split(',')) { await p.eval(`import('./js/plan.js').then(m => __arena.goTo(m.STOPS.find(s => s.id === '${at}')))`); await sleep(900); const base = await cost(), out = [], without = async (n, off, on) => { await p.eval(off); out.push([n, base - await cost()]); await p.eval(on); };
+      for (const n of ['crowd', 'bowl', 'shell', 'pitch', 'inside', 'sky']) await without(n, `(() => { globalThis.__was = []; const s = ${JSON.stringify(n)}; __arena.world.parts[s].group.traverse(o => { if (o.isLight) return; __was.push([o, o.layers.mask]); o.layers.mask = 0; }); })()`, `__was.forEach(([o, m]) => { o.layers.mask = m; })`);
+      await without('effects (no AO)', `__arena.post.debug({ only: 'bloom' })`, `__arena.post.debug({ only: null })`); await without('effects (no bloom)', `__arena.post.debug({ only: 'ao' })`, `__arena.post.debug({ only: null })`); await without('three quarters of the pixels', `__arena.quality.scale = 0.75 ** 0.5; dispatchEvent(new Event('resize'))`, `__arena.quality.scale = 1; dispatchEvent(new Event('resize'))`);
+      await without('shadows', `__arena.world.scene.traverse(o => { if (o.isLight && o.castShadow) { o.castShadow = false; o.userData.cast = 1; } })`, `__arena.world.scene.traverse(o => { if (o.userData.cast) o.castShadow = true; })`);
+      const parts = await p.eval(`(() => { const A = __arena, R = A.renderer, out = []; for (const n in A.world.parts) { let c = 0, t = 0; A.world.parts[n].group.traverseVisible(o => { if (!o.isMesh || !o.geometry) return; const g = o.geometry, k = Math.min(g.drawRange.count, (g.index || g.attributes.position)?.count || 0) / 3 * (o.isInstancedMesh ? o.count : g.isInstancedBufferGeometry ? g.instanceCount : 1); c++; t += k; }); out.push(n + ' ' + c + '/' + (t / 1e3).toFixed(0) + 'k'); } return out.join(', '); })()`);
+      console.log(`   ${at}: ${base.toFixed(1)} ms a frame; what each thing costs: ` + out.map(([n, v]) => `${n} ${v.toFixed(1)}`).join(', ') + `\n      visible meshes/triangles before culling: ${parts}`); }
+  },
+};
+const OPTIONS = { profile: { free: true }, fps: { free: true }, touch: { width: 844, height: 390, mobile: true }, upright: { width: 390, height: 844, mobile: true } }; SCENARIOS.upright = SCENARIOS.touch;
+
+async function run(name) {
+  const lines = []; let bad = 0; const ok = (good, text, quiet) => { if (!good) bad++; if (!good || !quiet) lines.push(`${good ? 'PASS' : 'FAIL'} ${name}: ${text}`); return good; }, t = Date.now(); let p;
+  try { p = await browser(OPTIONS[name]); if (name === 'upright') { const shot = p.shot; p.shot = n => shot(n.replace('touch', 'upright')); } await SCENARIOS[name](p, ok); } catch (e) { ok(false, 'stopped: ' + e.message); try { await p?.shot(name + '-stopped'); } catch { /* no picture */ } }
+  const noise = /GPU stall due to ReadPixels|GL Driver Message|pointer lock|WrongDocumentError|AudioContext was not allowed/i, real = (p?.problems || []).filter(x => !noise.test(x)); ok(!real.length, real.length ? 'console: ' + [...new Set(real)].slice(0, 6).join(' || ').slice(0, 1500) : 'the console stays clean');
+  await p?.close(); console.log(lines.join('\n') + `\n---- ${name}: ${bad ? bad + ' FAILED' : 'all passed'} in ${((Date.now() - t) / 1000).toFixed(0)} s`); return bad;
+}
+const names = process.argv.slice(2).length ? process.argv.slice(2) : Object.keys(SCENARIOS).filter(n => n !== 'profile'), alone = ['fps', 'profile'], queue = names.filter(n => !alone.includes(n)); let bad = 0;
+await Promise.all([0, 1].map(async () => { while (queue.length) bad += await run(queue.shift()); })); for (const n of alone) if (names.includes(n)) bad += await run(n);
+process.exit(bad ? 1 : 0);

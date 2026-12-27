@@ -112,11 +112,11 @@ export function roofHeight(t, d) {
 
 /** Stops of the guided tour and the lift: where the visitor stands, and where he looks (yaw 0 = towards +z). */
 export const STOPS = [
-  { id: 'centre', name: '中圈', x: 0, y: 0, z: 0, yaw: Math.PI },
+  { id: 'centre', name: '中圈', x: 0, y: 0, z: 4, yaw: Math.PI },
   { id: 'tunnel', name: '球员通道', x: 0, y: 0, z: -62, yaw: 0 },
   { id: 'home', name: '主队更衣室', x: 16, y: 0, z: -72, yaw: Math.PI },
   { id: 'press', name: '新闻发布厅', x: 36.5, y: 0, z: -73, yaw: Math.PI },
-  { id: 'concourse', name: '主环廊', x: 0, y: LEVELS.concourse.y, z: FRONT.hz + LEVELS.concourse.d[0] + 8, yaw: Math.PI / 2 },
-  { id: 'box', name: '包厢', x: 8, y: LEVELS.boxes.y, z: -(FRONT.hz + LEVELS.boxes.d[0] + 3), yaw: 0 },
+  { id: 'concourse', name: '主环廊', x: -3, y: LEVELS.concourse.y, z: FRONT.hz + LEVELS.concourse.d[0] + 4.1, yaw: Math.PI / 2 },
+  { id: 'box', name: '包厢', x: 11.3, y: LEVELS.boxes.y, z: -(FRONT.hz + LEVELS.boxes.d[0] + 4.15), yaw: 0.2 },
   { id: 'top', name: '顶层看台', x: 0, y: upper.rows[22].y, z: FRONT.hz + upper.rows[22].d + 0.3, yaw: Math.PI },
 ];

@@ -1,6 +1,6 @@
 // The demo bowl of the stage, with rails, people and lamps added, seen through js/post.js.
-// Query: fx=on|off|ao|bloom   q=low|medium|high   view=...   clay=1 (one grey: shows the occlusion alone)   smaa=0   grade=...
-//        exposure= bloom= ao= vignette= (numbers)   gpu=1 (measure with a timer query, prints GPU lines)   parts=bowl,pitch,shell (real modules)
+// Query: fx=on|off|ao|bloom   q=low|medium|high   view=...   clay=1 (one grey: shows the occlusion alone)   aa=taa|smaa|none   samples=0|2|4   turn=<degrees per second>   grade=...
+//        exposure= bloom= ao= vignette= (numbers)   gpu=medium,medium*2,high (time these with GPU timer queries, prints GPU lines; *2, *4 = multisampling, *smaa)   parts=bowl,pitch,shell (real modules)
 import * as THREE from '../vendor/three/three.module.js';
 import { makeStage } from './stage.js';
 import { TIERS, TREAD, ring, PITCH } from '../js/plan.js';
@@ -37,18 +37,18 @@ if (q.get('clay')) { scene.overrideMaterial = new THREE.MeshBasicMaterial({ colo
 
 const plain = renderer.render.bind(renderer); let post, inside = false;
 if (fx !== 'off') {
-  post = makePost(renderer, scene, camera, quality); if (fx === 'ao' || fx === 'bloom') post.debug({ only: fx }); if (q.get('smaa') === '0') post.debug({ smaa: false });
+  post = makePost(renderer, scene, camera, quality); if (fx === 'ao' || fx === 'bloom') post.debug({ only: fx }); if (q.get('aa')) post.debug({ aa: q.get('aa') }); if (q.get('samples')) post.debug({ samples: +q.get('samples') });
   const look = { grade: q.get('clay') ? 'neutral' : q.get('grade') || ctx.state.mode, snap: true }; for (const k of ['exposure', 'bloom', 'ao', 'vignette']) if (q.get(k)) look[k] = +q.get(k); post.setLook(look);
-  renderer.render = (s, c) => { if (inside || s !== scene) return plain(s, c); inside = true; post.render(1 / 60); inside = false; };
+  renderer.render = (s, c) => { if (inside || s !== scene) return plain(s, c); inside = true; if (q.get('turn')) camera.rotateOnWorldAxis(camera.up, q.get('turn') / 60 * Math.PI / 180); post.render(1 / 60); inside = false; };
 }
 if (q.get('gpu')) {                                    // needs real time, not the virtual clock of shot.sh
   renderer.setPixelRatio(1); renderer.setSize(1280, 720); camera.aspect = 16 / 9; camera.updateProjectionMatrix(); post?.setSize(1280, 720);
   const gl = renderer.getContext(), ext = gl.getExtension('EXT_disjoint_timer_query_webgl2'), px = new Uint8Array(4), names = q.get('gpu') === '1' ? ['medium'] : q.get('gpu').split(','), sums = {}, wait = []; let n = 0, mode = '';
-  console.log('GPU timer ' + !!ext); post ??= makePost(renderer, scene, camera, 'medium');
+  console.log('GPU timer ' + !!ext + ' on ' + gl.getParameter(gl.getExtension('WEBGL_debug_renderer_info')?.UNMASKED_RENDERER_WEBGL || gl.RENDERER)); post ??= makePost(renderer, scene, camera, 'medium');
   // One query per draw of a pass, and one for the scene: each pass has a named material.
   renderer.render = (s, c) => { const query = ext && gl.createQuery(); if (query) gl.beginQuery(ext.TIME_ELAPSED_EXT, query); plain(s, c); if (query) { gl.endQuery(ext.TIME_ELAPSED_EXT); if (n % 40 >= 10) wait.push([mode, s === scene ? 'scene' : s.material.name, query, n]); } };
   const tick = () => {
-    mode = names[Math.floor(n / 40) % names.length]; post.setQuality(mode); post.render(1 / 60); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    mode = names[Math.floor(n / 40) % names.length]; if (n % 40 === 0) { const [level, how] = mode.split('*'); post.setQuality(level); post.debug({ samples: +how || null, aa: how === 'smaa' ? 'smaa' : 'taa' }); } post.render(1 / 60); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
     for (let i = wait.length - 1; i >= 0; i--) { const [m, k, w, f] = wait[i]; if (gl.getQueryParameter(w, gl.QUERY_RESULT_AVAILABLE)) { const o = (sums[m] ??= {})[k] ??= {}; o[f] = (o[f] || 0) + gl.getQueryParameter(w, gl.QUERY_RESULT) / 1e6; wait.splice(i, 1); } }
     if (++n < names.length * 40 * 4) return void setTimeout(tick, 4);
     for (const m of names) { let all = 0; const line = Object.entries(sums[m]).map(([k, o]) => { const v = Object.values(o).sort((x, y) => x - y), t = v[Math.floor(v.length * 0.3)]; if (k !== 'scene') all += t; return `${k} ${t.toFixed(2)}`; }); console.log(`GPU ${m}: passes ${all.toFixed(2)} ms = ${line.join(', ')}`); }

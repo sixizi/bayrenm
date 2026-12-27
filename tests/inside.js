@@ -1,7 +1,14 @@
+// The interior alone. ?view=name as on every stage page; ?sheet=a,b,c,d shows several views at once.
 import { makeStage } from './stage.js';
 import { buildInside } from '../js/inside.js';
-const E = 1.68, st = makeStage({ indoor: true, views: {
-  home: { from: [16, E, -71.2], to: [15.4, 1.3, -80], fov: 75 }, home2: { from: [19.6, E, -77.6], to: [11.5, 1.35, -72.2], fov: 72 }, homeLocker: { from: [18.4, 1.55, -76.4], to: [21, 1.25, -78.4], fov: 60 },
-  treat: { from: [16, E, -81.6], to: [13, 0.9, -86], fov: 78 }, shower: { from: [11.0, E, -81.7], to: [7.6, 1.2, -86], fov: 78 }, ice: { from: [21.1, E, -81.6], to: [24.4, 0.6, -84.6], fov: 78 },
-} });
-st.add(buildInside(st.ctx)); st.run();
+import { VIEWS } from './inside-views.js';
+const others = [], q = new URLSearchParams(location.search), more = (q.get('with') || '').split(',').filter(Boolean), st = makeStage({ indoor: !more.length, views: VIEWS });
+for (const n of more) { const part = (await import(`../js/${n}.js`))['build' + n[0].toUpperCase() + n.slice(1)](st.ctx); st.add(part); others.push(part); }          // ?with=bowl,shell: the neighbours
+const t0 = performance.now(), part = st.add(buildInside(st.ctx)), ms = performance.now() - t0;
+if (q.has('stats')) { for (const z of part.stats.zones) console.log(JSON.stringify(z)); console.log(`BUILD ${part.stats.ms.toFixed(0)} ms`); }
+if (!q.has('sheet')) st.run();
+else {
+  const names = q.get('sheet').split(','), cols = names.length > 1 ? 2 : 1, rows = Math.ceil(names.length / cols), w = Math.floor(innerWidth / cols), h = Math.floor((innerHeight - 98) / rows), r = st.renderer, c = st.camera; r.setScissorTest(true); r.info.autoReset = false; let n = 0;
+  r.setAnimationLoop(() => { names.forEach((name, i) => { const v = VIEWS[name], x = (i % cols) * w, y = innerHeight - (Math.floor(i / cols) + 1) * h; c.position.set(...v.from); c.fov = v.fov || 65; c.aspect = w / h; c.updateProjectionMatrix(); c.lookAt(...v.to); st.ctx.state.playerPos.copy(c.position); for (let k = 0; k < 20; k++) part.update(0.1, st.ctx.state); for (const o of others) o.update?.(0.1, st.ctx.state);
+    r.setViewport(x, y, w - 4, h - 4); r.setScissor(x, y, w - 4, h - 4); r.info.reset(); r.render(st.scene, c); if (n === 3) console.log(`VIEW ${name}: calls ${r.info.render.calls}, triangles ${r.info.render.triangles}`); }); n++; if (n === 4) console.log(`SHEET built ${ms.toFixed(0)} ms`); });
+}

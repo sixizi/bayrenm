@@ -6,7 +6,7 @@ let bad = 0; const ok = (c, m) => { console.log(`${c ? 'PASS' : 'FAIL'} ${m}`); 
 const go = (w, yaw, sec, run = true, each) => { w.yaw = yaw; for (let i = 0; i < sec * 60; i++) { w.update(1 / 60, { f: 1, s: 0, run }); each?.(w); } };
 const N = Math.PI, S = 0, near = (a, b, e = 0.01) => Math.abs(a - b) < e;
 let w = new Walker(new Colliders());
-w.place(STOPS[0]); go(w, S, 1, false); ok(w.z > 1.2 && w.z < 1.55, `walks 1.5 m/s towards +z at yaw 0 (${w.z.toFixed(2)} m)`);
+w.place(STOPS[0]); go(w, S, 1, false); { const went = w.z - STOPS[0].z; ok(went > 1.2 && went < 1.55, `walks 1.5 m/s towards +z at yaw 0 (${went.toFixed(2)} m)`); }
 w.place({ x: 0, y: 0, z: 0, yaw: 0 }); for (let i = 0; i < 60; i++) w.update(1 / 60, { f: 0, s: 1, run: false }); ok(w.x < -1.2, 'right hand is -x when looking along +z');
 w.place(STOPS[0]); go(w, S, 20); ok(depthAt(w.x, w.z) < 0.01 && w.y === 0, `stopped by the front of the stand (d ${depthAt(w.x, w.z).toFixed(2)})`);
 w.place(STOPS[0]); go(w, N, 20); ok(w.z < -60 && w.y === 0, `goes in through the tunnel (z ${w.z.toFixed(1)})`);
